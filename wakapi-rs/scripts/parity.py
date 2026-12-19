@@ -27,6 +27,18 @@ PORT = int(os.environ.get("PORT", "3002"))
 BASE = f"http://127.0.0.1:{PORT}"
 TZ = "UTC"
 
+# Fase 4.1: shared cookie_key so the parity harness can build wakapi_auth
+# cookies with either implementation and send the *same* value to both.
+# Regenerated per run (like a fresh install with an empty cookie_key).
+COOKIE_KEY_B64 = base64.b64encode(os.urandom(32)).decode()
+COOKIEGEN_RS = RS / "target" / "debug" / "cookiegen"
+COOKIEGEN_GO = WORK / "cookiegen-go"
+# user3's stored password: Go utils.HashArgon2Id("password123",
+# pepper="") with argon2id.DefaultParams. Seeded identically for both sides;
+# cookie auth only ever compares sha256(hash) bindings against it.
+USER3_PASSWORD = "password123"
+USER3_HASH = "$argon2id$v=19$m=65536,t=1,p=8$oy9X7asLWvK9mvApyMCf9g$l57M3zi2hSnIoSqIWcZQfBmiPVJI3hMqSZ2JacjE2QQ"
+
 
 def sh(cmd, cwd, env=None, check=True):
     return subprocess.run(cmd, cwd=cwd, env=env, check=check, text=True,
@@ -56,6 +68,11 @@ def build_all():
     r = sh([go, "build", "-o", str(WORK / "wakapi-go"), "."], cwd=ROOT)
     print(r.stdout.strip() or "ok")
 
+    print(f"[build] go helper cookiegen-go -> {WORK / 'cookiegen-go'}")
+    r = sh([go, "build", "-o", str(WORK / "cookiegen-go"), "."],
+           cwd=RS / "scripts" / "cookiegen-go")
+    print(r.stdout.strip() or "ok")
+
 
 def generate_go_config(db_path):
     src = (ROOT / "config.default.yml").read_text()
@@ -74,6 +91,8 @@ def generate_go_config(db_path):
         ("app", "warm_caches"): "false",
         ("app", "leaderboard_enabled"): "true",
         ("security", "expose_metrics"): "true" if os.environ.get("PARITY_EXPOSE_METRICS") == "1" else "false",
+        # Fase 4.1: identical derived session/auth keys on both sides.
+        ("security", "cookie_key"): f"'{COOKIE_KEY_B64}'",
     }
     for ln in lines:
         m = re.match(r"^([A-Za-z_][\w]*):", ln)
@@ -114,6 +133,10 @@ app:
   heartbeat_max_age: '168h'
 security:
   expose_metrics: {'true' if _EXPOSE else 'false'}
+  # Fase 4.1: mirror config.default.yml (insecure on localhost) + shared key.
+  cookie_key: '{COOKIE_KEY_B64}'
+  insecure_cookies: true
+  cookie_max_age: 172800
 """
 
 
@@ -192,11 +215,14 @@ def seed_db(template_db):
         return int(dt.timestamp() * 1000)
 
     for uid, key in [("user3", "apikey-u3"), ("user4", "apikey-u4"), ("user5", "apikey-u5")]:
+        # user3 carries a real password hash so Fase 4 cookie/login parity has
+        # a user with credentials; API-key auth never looks at passwords.
+        pw = USER3_HASH if uid == "user3" else ""
         db.execute(
             "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, "
             "has_data, heartbeats_timeout_sec, location, start_of_week) "
             "VALUES (?, ?, ?, ?, ?, ?, 0, 600, ?, 1)",
-            (uid, key, f"{uid}@example.com", "", now_ms, now_ms, ""),
+            (uid, key, f"{uid}@example.com", pw, now_ms, now_ms, ""),
         )
 
     hb_counter = {"user3": 0, "user4": 0, "user5": 0}
@@ -305,6 +331,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _resp_headers(h):
+    if h is None:
+        return {}
+    return {
+        "location": h.get("Location"),
+        "set_cookie": list(h.get_all("Set-Cookie") or []),
+    }
+
 def request(method, path, body=None, headers=None):
     hdrs = dict(headers or {})
     data = None
@@ -315,9 +349,9 @@ def request(method, path, body=None, headers=None):
     opener = urllib.request.build_opener(NoRedirect)
     try:
         with opener.open(req, timeout=10) as resp:
-            return resp.status, resp.read()
+            return resp.status, resp.read(), _resp_headers(resp.headers)
     except urllib.error.HTTPError as e:
-        return e.code, e.read()
+        return e.code, e.read(), _resp_headers(e.headers)
 
 
 def build_cases():
@@ -376,7 +410,7 @@ def build_cases():
         }
     old_batch = [hist_hb(0), hist_hb(60), hist_hb(90)]
 
-    return [
+    cases = [
         ("01-health-json", "GET", "/api/health", None,
          {"Content-Type": "application/json"}, "json"),
         ("02-health-plain", "GET", "/api/health", None, {}, "text"),
@@ -558,6 +592,58 @@ def build_cases():
          "/api/metrics", None, {}, "metrics"),
     ]
 
+    # ---- Fase 4.1: cookie (wakapi_auth) auth parity ----
+    # Cookies are built by BOTH implementations against the shared cookie_key;
+    # the same value is then sent to both servers. Parity compares acceptance,
+    # redirect target and Set-Cookie names/attributes — never cookie values
+    # (session payloads are gob vs JSON by design, see utils/cookie.rs docs).
+    def gen_cookie_rs(username, hash_=None, binding=None, now_offset=0):
+        cmd = [str(COOKIEGEN_RS), "--key", COOKIE_KEY_B64, "--username", username]
+        if hash_ is not None:
+            cmd += ["--hash", hash_]
+        if binding is not None:
+            cmd += ["--binding", binding]
+        cmd += ["--now-offset", str(now_offset)]
+        return sh(cmd, cwd=RS).stdout.strip()
+
+    def gen_cookie_go(username, hash_=None, binding=None, now_offset=0):
+        cmd = [str(COOKIEGEN_GO), "cookie", "--key", COOKIE_KEY_B64, "--username", username]
+        if hash_ is not None:
+            cmd += ["--hash", hash_]
+        if binding is not None:
+            cmd += ["--binding", binding]
+        cmd += ["--now-offset", str(now_offset)]
+        return sh(cmd, cwd=RS).stdout.strip()
+
+    def ck(value):
+        return {"Cookie": f"wakapi_auth={value}"}
+
+    cookie_rs = gen_cookie_rs("user3", hash_=USER3_HASH)
+    cookie_go = gen_cookie_go("user3", hash_=USER3_HASH)
+    cookie_wrong_binding = gen_cookie_rs("user3", hash_=USER3_HASH, binding="00" * 32)
+    cookie_empty_password = gen_cookie_rs("user1", hash_="")  # user1.password == ""
+    cookie_expired = gen_cookie_rs("user3", hash_=USER3_HASH, now_offset=-999_999)
+
+    cases += [
+        ("30-settings-no-cookie", "GET", "/settings", None, {}, "auth"),
+        ("30-settings-cookie-rs", "GET", "/settings", None, ck(cookie_rs), "auth"),
+        ("30-settings-cookie-go", "GET", "/settings", None, ck(cookie_go), "auth"),
+        ("30-settings-cookie-malformed", "GET", "/settings", None, ck("garbage"), "auth"),
+        ("30-settings-cookie-wrong-binding", "GET", "/settings", None,
+         ck(cookie_wrong_binding), "auth"),
+        ("30-settings-cookie-empty-password", "GET", "/settings", None,
+         ck(cookie_empty_password), "auth"),
+        ("30-settings-cookie-expired", "GET", "/settings", None, ck(cookie_expired), "auth"),
+        # cookie modality also applies to API routes (Go NewApiAuthenticateMiddleware)
+        ("30-api-cookie-rs", "GET", "/api/summary?interval=today", None,
+         ck(cookie_rs), "auth"),
+        # invalid cookie must fall through to the API-key modality on both sides
+        ("30-api-cookie-fallback-key", "GET", "/api/summary?interval=today", None,
+         {**ck("garbage"), **auth}, "json-drift"),
+    ]
+
+    return cases
+
 
 def run_server(side, template_db, cases):
     work = WORK
@@ -583,8 +669,9 @@ def run_server(side, template_db, cases):
         wait_ready(proc, log_path)
         results = {}
         for name, method, path, body, headers, kind in cases:
-            status, raw = request(method, path, body, headers)
-            results[name] = {"status": status, "body": raw.decode("utf-8", "replace"), "kind": kind}
+            status, raw, hdrs = request(method, path, body, headers)
+            results[name] = {"status": status, "body": raw.decode("utf-8", "replace"),
+                             "kind": kind, "headers": hdrs}
             if name.startswith("05-") or name.endswith("-post"):
                 time.sleep(0.6)  # let Go background duration/summary invalidation settle
         return results
@@ -855,6 +942,37 @@ def compare(go, rs):
                      ("wakatime_db_total_bytes" in " ".join(rrow)))
             detail = "" if eq else f"go={scrub_db(grow)!r} rust={scrub_db(rrow)!r} gstatus={g['status']} rstatus={r['status']}"
             gsum, rsum = (g["status"], scrub_db(grow)), (r["status"], scrub_db(rrow))
+        elif kind == "auth":
+            # Web/API auth behaviour: status, redirect target and the ordered
+            # list of Set-Cookie names + attributes. Cookie *values* are
+            # normalized away (session payloads are gob vs JSON by design) and
+            # so are Expires timestamps (time.Now()-derived at issuance).
+            def norm_cookies(hdrs):
+                out = []
+                for h in hdrs.get("set_cookie") or []:
+                    parts = [p.strip() for p in h.split(";")]
+                    name = parts[0].split("=", 1)[0]
+                    attrs = {}
+                    for p in parts[1:]:
+                        if not p:
+                            continue
+                        if "=" in p:
+                            k, v = p.split("=", 1)
+                            attrs[k.strip().lower()] = v.strip()
+                        else:
+                            attrs[p.lower()] = True
+                    attrs.pop("expires", None)
+                    out.append((name, attrs))
+                return out
+            gck = norm_cookies(g.get("headers") or {})
+            rck = norm_cookies(r.get("headers") or {})
+            gloc = (g.get("headers") or {}).get("location")
+            rloc = (r.get("headers") or {}).get("location")
+            eq = status_eq and gloc == rloc and gck == rck
+            detail = "" if eq else (
+                f"go status={g['status']} loc={gloc!r} cookies={gck!r} | "
+                f"rust status={r['status']} loc={rloc!r} cookies={rck!r}")
+            gsum, rsum = (g["status"], gloc, gck), (r["status"], rloc, rck)
         else:
             gb = normalize_noise(kind, g["body"])
             rb = normalize_noise(kind, r["body"])
@@ -911,7 +1029,7 @@ def main():
         print(f"{verdict:8} {name}")
         if verdict == "FAIL":
             print(f"         {detail[:2000]}")
-        if name.startswith(("09-", "10-", "14-", "15", "16-", "17-", "18-", "19-", "20-", "21-", "22-", "23-", "24-", "25-", "27-")):
+        if name.startswith(("09-", "10-", "14-", "15", "16-", "17-", "18-", "19-", "20-", "21-", "22-", "23-", "24-", "25-", "27-", "30-")):
             print(f"         GO:   {json.dumps(gsum, ensure_ascii=False)}")
             print(f"         RUST: {json.dumps(rsum, ensure_ascii=False)}")
     print()

@@ -1,0 +1,13 @@
+//! Web (browser) routes — Go `routes/*.go` mounted on the root router.
+//! ponytail: HTML templates arrive in Fase 5; handlers return minimal bodies
+//! with Go's status/redirect/cookie behaviour so the auth flow is testable.
+
+pub mod settings;
+
+use axum::Router;
+
+use crate::state::AppState;
+
+pub fn router() -> Router<AppState> {
+    Router::new().merge(settings::router())
+}

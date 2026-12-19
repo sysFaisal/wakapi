@@ -3,13 +3,17 @@ use std::collections::HashMap;
 use axum::extract::{FromRequestParts, Query};
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
+use axum::response::Response;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::errors::AppError;
+use crate::middlewares::cookie_auth::{Principal, try_user_by_cookie, unauthorized_web_response};
 use crate::models::User;
 use crate::state::AppState;
 
-/// Authenticated user extracted from the API key (Authorization Basic/Bearer or ?api_key=).
+/// Authenticated user extracted from the cookie (`wakapi_auth`) or the API key
+/// (Authorization Basic/Bearer or ?api_key=), in Go's order:
+/// `NewApiAuthenticateMiddleware` = Cookie | OIDC | ApiKey | TrustedHeader.
 /// `FULL_ACCESS = true` rejects readonly keys from `api_keys` (heartbeat routes).
 pub struct AuthUser<const FULL_ACCESS: bool>(pub User);
 
@@ -20,7 +24,15 @@ impl<const FULL_ACCESS: bool> FromRequestParts<AppState> for AuthUser<FULL_ACCES
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        // TODO Phase 0+: cookie, OIDC, trusted header auth.
+        // 1. cookie modality (principal resolved by the global cookie layer)
+        if let Some(principal) = parts.extensions.get::<Principal>() {
+            return Ok(AuthUser(principal.0.clone()));
+        }
+        if let Some(user) = try_user_by_cookie(state, &parts.headers).await {
+            return Ok(AuthUser(user));
+        }
+
+        // 2. API key modalities (header, then query) — unchanged Fase 0-3 path.
         let key = extract_header_key(parts).or_else(|| extract_query_key(parts));
 
         let key = match key {
@@ -35,6 +47,32 @@ impl<const FULL_ACCESS: bool> FromRequestParts<AppState> for AuthUser<FULL_ACCES
     }
 }
 
+/// Principal for browser routes (`/settings`, `/summary`, ...): mirrors Go
+/// `NewWebAuthenticateMiddleware` — cookie only, no API key — and reproduces
+/// its failure behaviour (flash + cookie clearing + 302 to `basePath + "/"`).
+pub struct WebUser(pub User);
+
+impl FromRequestParts<AppState> for WebUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(principal) = parts.extensions.get::<Principal>() {
+            return Ok(WebUser(principal.0.clone()));
+        }
+        if let Some(user) = try_user_by_cookie(state, &parts.headers).await {
+            return Ok(WebUser(user));
+        }
+        Err(unauthorized_web_response(
+            state,
+            &parts.headers,
+            &parts.method,
+        ))
+    }
+}
+
 /// Optional principal lookup for public routes (`/api/badge/`, compat APIs):
 /// returns the user when a valid API key is presented, else None. Mirrors the
 /// Go optional-auth middleware used by the badge handler.
@@ -42,6 +80,10 @@ pub async fn try_optional_user(
     state: &AppState,
     headers: &axum::http::HeaderMap,
 ) -> Option<User> {
+    // Go optional auth tries the cookie modality first.
+    if let Some(user) = try_user_by_cookie(state, headers).await {
+        return Some(user);
+    }
     let key = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

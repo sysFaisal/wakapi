@@ -1,4 +1,5 @@
 pub mod badge;
+pub mod cookie;
 
 use std::collections::HashMap;
 

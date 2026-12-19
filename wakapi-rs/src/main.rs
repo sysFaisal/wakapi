@@ -98,9 +98,17 @@ async fn main() {
     // ponytail: Axum 0.8 nest does not match the bare "/api" prefix (empty
     // remainder), which Go's chi mount handles as "/". Merge a prefixed copy
     // of just the root route; upgrade if more bare-prefix routes appear.
+    // The cookie layer must be registered after every route (axum applies
+    // `Router::layer` to the routes present at call time) and before
+    // `with_state`, so `WebUser`/`AuthUser` see the `Principal` extension.
     let app = Router::new()
         .nest("/api", api::router())
         .route("/api/", axum::routing::get(wakapi_rs::routes::api::root::get))
+        .merge(wakapi_rs::routes::web::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            wakapi_rs::middlewares::cookie_auth::cookie_auth_middleware,
+        ))
         .with_state(state);
 
     let host = config.listen_ipv4();

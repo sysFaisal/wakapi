@@ -50,11 +50,40 @@ pub struct AppConfig {
 #[serde(default)]
 pub struct SecurityConfig {
     pub expose_metrics: bool,
+    /// Go `security.allow_signup` (default true).
+    pub allow_signup: bool,
+    /// Go `security.signup_captcha` (default false).
+    pub signup_captcha: bool,
+    /// Go `security.invite_codes` (default true).
+    pub invite_codes: bool,
+    /// Go `security.password_salt` — actually a pepper appended to the plain
+    /// password before Argon2id hashing (default empty, like Go).
+    pub password_salt: String,
+    /// Go `security.cookie_key`, base64-encoded; derives session/auth keys.
+    pub cookie_key: String,
+    /// Go `security.insecure_cookies` (default false) -> `Secure` attribute.
+    pub insecure_cookies: bool,
+    /// Go `security.cookie_max_age` (default 172800 seconds).
+    pub cookie_max_age: i64,
+    /// Decoded `cookie_key` bytes, filled by [`Config::load`]. Empty for
+    /// `Config::default()` until [`Config::ensure_cookie_key`] runs.
+    #[serde(skip)]
+    pub cookie_key_bytes: Vec<u8>,
 }
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        Self { expose_metrics: false }
+        Self {
+            expose_metrics: false,
+            allow_signup: true,
+            signup_captcha: false,
+            invite_codes: true,
+            password_salt: String::new(),
+            cookie_key: String::new(),
+            insecure_cookies: false,
+            cookie_max_age: 172800,
+            cookie_key_bytes: Vec::new(),
+        }
     }
 }
 
@@ -154,7 +183,50 @@ impl Config {
         }
         crate::utils::parse_go_duration_ms(&cfg.app.heartbeat_max_age)
             .map_err(|e| format!("invalid app.heartbeat_max_age: {}", e))?;
+        cfg.ensure_cookie_key();
         Ok(cfg)
+    }
+
+    /// Mirrors Go `config.Load` cookie key handling: base64-decode
+    /// `security.cookie_key`, fall back to a random 128-bit key when it is
+    /// missing or malformed, and warn when it is shorter than 32 bytes.
+    pub fn ensure_cookie_key(&mut self) {
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD.decode(self.security.cookie_key.trim());
+        let key = match decoded {
+            Ok(k) if !k.is_empty() => k,
+            Ok(_) => random_key(16),
+            Err(_) => {
+                tracing::warn!(
+                    "failed to decode cookie key, generating a random one"
+                );
+                random_key(16)
+            }
+        };
+        if key.len() < 32 {
+            tracing::warn!(
+                "cookie key is too short, it is recommended to use at least 32 bytes for security reasons"
+            );
+        }
+        self.security.cookie_key_bytes = key;
+    }
+
+    /// Mirrors Go `strings.TrimSuffix(Server.BasePath, "/")` — Go trims a
+    /// single trailing slash once at load time, so `"/"` becomes `""` and all
+    /// route/redirect/cookie paths are built from that.
+    pub fn base_path(&self) -> &str {
+        let bp = self.server.base_path.as_str();
+        bp.strip_suffix('/').unwrap_or(bp)
+    }
+
+    /// Cookie `Path` attribute (Go `createCookie`: empty base path -> "/").
+    pub fn cookie_path(&self) -> &str {
+        let bp = self.base_path();
+        if bp.is_empty() {
+            "/"
+        } else {
+            bp
+        }
     }
 
     /// Mirrors Go helpers.PublicHostname: hostname of server.public_url,
@@ -198,4 +270,10 @@ impl Config {
             .unwrap_or("127.0.0.1")
             .to_string()
     }
+}
+
+fn random_key(len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    getrandom::fill(&mut buf).expect("failed to read random bytes");
+    buf
 }
