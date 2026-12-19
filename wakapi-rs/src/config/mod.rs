@@ -36,6 +36,11 @@ pub struct AppConfig {
     pub custom_languages: HashMap<String, String>,
     pub canonical_language_names: HashMap<String, String>,
     pub avatar_url_template: String,
+    pub leaderboard_enabled: bool,
+    pub leaderboard_scope: String,
+    pub leaderboard_require_auth: bool,
+    pub date_format: String,
+    pub datetime_format: String,
 }
 
 impl Default for Config {
@@ -103,6 +108,11 @@ impl Default for AppConfig {
             custom_languages,
             canonical_language_names,
             avatar_url_template: "api/avatar/{username_hash}.svg".to_string(),
+            leaderboard_enabled: true,
+            leaderboard_scope: "7_days".to_string(),
+            leaderboard_require_auth: false,
+            date_format: "Mon, 02 Jan 2006".to_string(),
+            datetime_format: "Mon, 02 Jan 2006 15:04".to_string(),
         }
     }
 }

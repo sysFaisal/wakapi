@@ -72,7 +72,7 @@ def generate_go_config(db_path):
         ("db", "dialect"): "sqlite3",
         ("db", "max_conn"): "1",
         ("app", "warm_caches"): "false",
-        ("app", "leaderboard_enabled"): "false",
+        ("app", "leaderboard_enabled"): "true",
     }
     for ln in lines:
         m = re.match(r"^([A-Za-z_][\w]*):", ln)
@@ -116,6 +116,7 @@ def seed_db(template_db):
     db.executescript((RS / "migrations" / "0002_phase1_core.sql").read_text())
     db.executescript((RS / "migrations" / "0003_durations_summaries.sql").read_text())
     db.executescript((RS / "migrations" / "0004_diagnostics.sql").read_text())
+    db.executescript((RS / "migrations" / "0005_leaderboard_items.sql").read_text())
     now_ms = int(time.time() * 1000)
     # share_data_max_days=-1 (unlimited) so third-party badges pass the
     # breadth check; sharing flags stay 0 for the 403 filter cases.
@@ -239,6 +240,39 @@ def seed_db(template_db):
     add_summary("user5", day_ms(-1, 10), day_ms(-1, 10, 3), 2, "stale-cached", 777)
     add_hb("user5", day_ms(-1, 10, 0, 0), "live-new")
     add_hb("user5", day_ms(-1, 10, 1, 0), "live-new")
+
+    # ---- Fase 3.4 scenarios: user_agent + leaderboard_items ----
+    # Extra heartbeats for user1 with user_agent (projects/user_agents/htb GET).
+    for i, (ts, project, language, entity) in enumerate([
+        (day_ms(-1, 10, 0, 0), "alpha", "Go", "/tmp/alpha.go"),
+        (day_ms(-1, 10, 2, 0), "alpha", "Go", "/tmp/alpha2.go"),
+        (day_ms(-1, 11, 0, 0), "beta proj", "Rust", "/tmp/beta.rs"),
+    ]):
+        db.execute(
+            "INSERT INTO heartbeats (user_id, entity, type, category, project, branch, language, "
+            "is_write, editor, operating_system, machine, user_agent, time, hash, created_at) "
+            "VALUES (?, ?, 'file', 'coding', ?, 'main', ?, 1, 'vscode', 'Linux', 'box', "
+            "'wakatime/vscode', ?, ?, ?)",
+            ("user1", entity, project, language, ts, f"u1-ua-{i}", ts),
+        )
+    # leaderboard_items.total is Go time.Duration: int64 NANOSECONDS in DB.
+    # (Rust handler divides by 1e9 to get seconds — same contract.)
+    lb_rows = [
+        # user_id, interval, by, total_ns, key
+        ("user1", "7_days", None, 7_200_000_000_000, None),
+        ("user2", "7_days", None, 3_600_000_000_000, None),
+        ("user3", "7_days", None, 0, None),
+        ("user1", "7_days", 1, 5_400_000_000_000, "Go"),
+        ("user1", "7_days", 1, 1_800_000_000_000, "Rust"),
+        ("user2", "7_days", 1, 3_600_000_000_000, "Go"),
+        ("user3", "7_days", 1, 900_000_000_000, "Rust"),
+    ]
+    for uid, interval, byv, total, key in lb_rows:
+        db.execute(
+            'INSERT INTO leaderboard_items (user_id, "interval", "by", total, "key", created_at) '
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (uid, interval, byv, total, key, now_ms),
+        )
     db.commit()
     db.close()
 
@@ -470,6 +504,31 @@ def build_cases():
          "/api/compat/wakatime/v1/users/current/all_time_since_today?project=proj", None, auth, "json-drift"),
         ("71-waka-alltime-other", "GET",
          "/api/compat/wakatime/v1/users/user1/all_time_since_today", None, u2_auth, "text"),
+        # Fase 3.4: projects / heartbeats GET / user_agents / leaders
+        ("72-waka-projects-self", "GET",
+         "/api/compat/wakatime/v1/users/current/projects", None, auth, "json"),
+        ("73-waka-projects-q", "GET",
+         "/api/compat/wakatime/v1/users/current/projects?q=al", None, auth, "json"),
+        ("74-waka-projects-one", "GET",
+         "/api/compat/wakatime/v1/users/current/projects/alpha", None, auth, "json"),
+        ("75-waka-projects-missing", "GET",
+         "/api/compat/wakatime/v1/users/current/projects/nope", None, auth, "text"),
+        ("76-waka-projects-noauth", "GET",
+         "/api/compat/wakatime/v1/users/current/projects", None, {}, "text"),
+        ("77-waka-heartbeats-get", "GET",
+         f"/api/compat/wakatime/v1/users/current/heartbeats?date={yday}", None, auth, "json"),
+        ("78-waka-heartbeats-bad-date", "GET",
+         "/api/compat/wakatime/v1/users/current/heartbeats?date=nope", None, auth, "text"),
+        ("79-waka-user-agents", "GET",
+         "/api/compat/wakatime/v1/users/current/user_agents", None, auth, "text"),
+        ("80-waka-leaders-noauth", "GET",
+         "/api/compat/wakatime/v1/leaders", None, {}, "json-drift"),
+        ("81-waka-leaders-auth", "GET",
+         "/api/compat/wakatime/v1/leaders", None, auth, "json-drift"),
+        ("82-waka-leaders-lang", "GET",
+         "/api/compat/wakatime/v1/leaders?language=go", None, auth, "json-drift"),
+        ("83-waka-leaders-page2", "GET",
+         "/api/compat/wakatime/v1/leaders?page=2&page_size=1", None, {}, "json-drift"),
     ]
 
 
@@ -587,7 +646,9 @@ DRIFT_KEYS = {"date", "cached_at"}
 # Keys whose values are instants derived from "now" (range bounds). Go stores
 # nanoseconds, Rust milliseconds, and the two servers are queried seconds
 # apart, so values may legitimately differ by a few seconds.
-TIME_KEYS = {"start", "end", "from", "to"}
+# "start_date"/"end_date" are the same now-derived range bounds in the
+# leaders view (Go ResolveIntervalTZ from time.Now).
+TIME_KEYS = {"start", "end", "from", "to", "start_date", "end_date"}
 
 
 def parse_time(s):

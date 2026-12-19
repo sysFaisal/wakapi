@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{
-    Datelike, DateTime, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, SecondsFormat,
-    Utc,
+    Datelike, DateTime, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, Utc,
 };
 
 use crate::errors::AppError;
@@ -110,7 +109,7 @@ pub(crate) fn local_zone_abbrev() -> String {
 /// Format epoch ms as Go `time.Time` JSON (RFC3339Nano, UTC-aware).
 pub(crate) fn fmt_time_ms(ms: i64, tz: &UserTz) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
-        .map(|d| tz.to_local(d).to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        .map(|d| crate::utils::fmt_rfc3339_nano_go(tz.to_local(d)))
         .unwrap_or_default()
 }
 
@@ -331,7 +330,12 @@ fn resolve_interval(
 }
 
 fn sort_items(items: &mut [SummaryItem]) {
-    items.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.key.cmp(&b.key)));
+    // Go: sort.Sort(sort.Reverse(items)) with Less = Total < Total. The sort
+    // is unstable and has NO key tie-break, so equal totals keep whatever
+    // order the aggregation produced (map iteration order in Go, insertion
+    // order here). A key tie-break would deterministically diverge (e.g.
+    // "alpha" before "proj" at equal totals). Stable sort by total only.
+    items.sort_by(|a, b| b.total.cmp(&a.total));
 }
 
 fn parse_filters(params: &HashMap<String, String>) -> Filters {

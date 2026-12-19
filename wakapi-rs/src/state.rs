@@ -6,6 +6,7 @@ use crate::repositories::diagnostics::DiagnosticsRepository;
 use crate::repositories::duration::DurationRepository;
 use crate::repositories::heartbeat::HeartbeatRepository;
 use crate::repositories::key_value::KeyValueRepository;
+use crate::repositories::leaderboard::LeaderboardRepository;
 use crate::repositories::language_mapping::LanguageMappingRepository;
 use crate::repositories::project_label::ProjectLabelRepository;
 use crate::repositories::summary::SummaryRepository;
@@ -16,6 +17,7 @@ use crate::services::diagnostics::DiagnosticsService;
 use crate::services::duration::DurationService;
 use crate::services::heartbeat::HeartbeatService;
 use crate::services::key_value::KeyValueService;
+use crate::services::leaderboard::LeaderboardService;
 use crate::services::language_mapping::LanguageMappingService;
 use crate::services::project_label::ProjectLabelService;
 use crate::services::summary::SummaryService;
@@ -35,6 +37,7 @@ pub struct AppState {
     pub summaries: SummaryService,
     pub aggregation: AggregationService,
     pub diagnostics: DiagnosticsService,
+    pub leaderboards: LeaderboardService,
 }
 
 impl AppState {
@@ -53,6 +56,7 @@ impl AppState {
         let duration_repo = DurationRepository::new(pool.clone());
         let summary_repo = SummaryRepository::new(pool.clone());
         let diagnostics_repo = DiagnosticsRepository::new(pool.clone());
+        let leaderboard_repo = LeaderboardRepository::new(pool.clone());
         let custom_languages = config.app.custom_languages.clone();
 
         let user_service = UserService::new(user_repo);
@@ -83,6 +87,7 @@ impl AppState {
             summaries,
             aggregation,
             diagnostics: DiagnosticsService::new(diagnostics_repo),
+            leaderboards: LeaderboardService::new(leaderboard_repo),
         }
     }
 }

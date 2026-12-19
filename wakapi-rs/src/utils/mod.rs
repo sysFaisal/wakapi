@@ -2,6 +2,30 @@ pub mod badge;
 
 use std::collections::HashMap;
 
+/// Format a datetime like Go `time.Time.MarshalJSON` (RFC3339Nano):
+/// fractional seconds with trailing zeros trimmed, omitted when zero;
+/// UTC rendered as `Z`, other offsets as `±hh:mm`.
+pub fn fmt_rfc3339_nano_go(dt: chrono::DateTime<chrono::FixedOffset>) -> String {
+    use chrono::Timelike;
+    let base = dt.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let offset = dt.offset().local_minus_utc();
+    let suffix = if offset == 0 {
+        "Z".to_string()
+    } else {
+        let sign = if offset < 0 { "-" } else { "+" };
+        let a = offset.abs();
+        format!("{}{:02}:{:02}", sign, a / 3600, (a % 3600) / 60)
+    };
+    let nanos = dt.nanosecond();
+    if nanos == 0 {
+        format!("{}{}", base, suffix)
+    } else {
+        let frac = format!("{:09}", nanos);
+        let frac = frac.trim_end_matches('0');
+        format!("{}.{}{}", base, frac, suffix)
+    }
+}
+
 /// Go `strutil.Capitalize`: upper-case the first rune, lower-case the rest.
 pub fn capitalize_go(s: &str) -> String {
     let mut chars = s.chars();
@@ -356,8 +380,7 @@ fn apply_unit(num: &str, unit: &str) -> Result<f64, String> {
 use std::str::FromStr;
 
 use chrono::{
-    DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat,
-    TimeZone, Utc,
+    DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Utc,
 };
 use chrono_tz::Tz;
 
@@ -424,12 +447,11 @@ impl UserTz {
 
     pub fn fmt_ms(&self, ms: i64) -> String {
         DateTime::<Utc>::from_timestamp_millis(ms)
-            .map(|d| self.to_local(d).to_rfc3339_opts(SecondsFormat::AutoSi, true))
+            .map(|d| fmt_rfc3339_nano_go(self.to_local(d)))
             .unwrap_or_default()
     }
 
     pub fn fmt_dt(&self, dt: DateTime<FixedOffset>) -> String {
-        self.to_local(dt.with_timezone(&Utc))
-            .to_rfc3339_opts(SecondsFormat::AutoSi, true)
+        fmt_rfc3339_nano_go(self.to_local(dt.with_timezone(&Utc)))
     }
 }

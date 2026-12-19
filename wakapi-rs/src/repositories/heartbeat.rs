@@ -165,6 +165,71 @@ impl HeartbeatRepository {
         Ok(row)
     }
 
+    /// Mirrors Go HeartbeatRepository.GetUserAgentsByUser (grouped distinct
+    /// user-agent rows with min/max time).
+    pub async fn get_user_agents_by_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<(String, Option<String>, Option<String>, Option<String>, i64, i64)>, AppError> {
+        let rows: Vec<(Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<i64>)> =
+            sqlx::query_as(
+                "SELECT user_agent, operating_system, editor, ai_model, MIN(time), MAX(time) \
+                 FROM heartbeats WHERE user_id = ? AND user_agent IS NOT NULL AND user_agent != '' \
+                 GROUP BY user_agent, operating_system, editor, ai_model",
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(ua, os, ed, ai, mn, mx)| {
+                (
+                    ua.unwrap_or_default(),
+                    os,
+                    ed,
+                    ai,
+                    mn.unwrap_or(0),
+                    mx.unwrap_or(0),
+                )
+            })
+            .collect())
+    }
+
+    /// Mirrors Go HeartbeatRepository.GetUserProjectStats: per-project
+    /// (first, last, count, top_language) over [from_ms, to_ms] inclusive
+    /// (Go BETWEEN), languages grouped first, top language by count.
+    pub async fn get_user_project_stats(
+        &self,
+        user_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<(String, i64, i64, i64, String)>, AppError> {
+        let rows: Vec<(String, i64, i64, i64, String)> = sqlx::query_as(
+            "WITH lang_grouped AS (\
+                 SELECT project, language, COUNT(*) AS lang_cnt, MIN(time) AS lang_min, MAX(time) AS lang_max \
+                 FROM heartbeats \
+                 WHERE user_id = ? AND project != '' AND time BETWEEN ? AND ? \
+                   AND language IS NOT NULL AND language != '' \
+                 GROUP BY project, language\
+             ), ranked AS (\
+                 SELECT project, language, lang_cnt, lang_min, lang_max, \
+                        SUM(lang_cnt) OVER (PARTITION BY project) AS total_cnt, \
+                        MIN(lang_min) OVER (PARTITION BY project) AS overall_first, \
+                        MAX(lang_max) OVER (PARTITION BY project) AS overall_last, \
+                        ROW_NUMBER() OVER (PARTITION BY project ORDER BY lang_cnt DESC) AS rn \
+                 FROM lang_grouped\
+             ) \
+             SELECT project, overall_first, overall_last, total_cnt, language \
+             FROM ranked WHERE rn = 1",
+        )
+        .bind(user_id)
+        .bind(from_ms)
+        .bind(to_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     pub async fn get_first_all(&self) -> Result<Vec<(String, i64)>, AppError> {
         let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
             "SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id",

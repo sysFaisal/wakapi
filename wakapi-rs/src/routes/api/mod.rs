@@ -1,5 +1,6 @@
 pub mod avatar;
 pub mod badge;
+pub mod compat_extra;
 pub mod compat_wakatime;
 pub mod diagnostics;
 pub mod health;
@@ -74,4 +75,22 @@ pub fn router() -> Router<AppState> {
             "/compat/wakatime/v1/users/{user}/all_time_since_today",
             get(compat_wakatime::get_all_time),
         )
+        // Fase 3.4: WakaTime v1 compat (projects, heartbeats GET, user agents, leaders)
+        .route(
+            "/compat/wakatime/v1/users/{user}/heartbeats",
+            get(compat_extra::get_heartbeats),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/projects",
+            get(compat_extra::get_projects),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/projects/{id}",
+            get(compat_extra::get_project_one),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/user_agents",
+            get(compat_extra::get_user_agents),
+        )
+        .route("/compat/wakatime/v1/leaders", get(compat_extra::get_leaders))
 }

@@ -131,6 +131,35 @@ pub struct KeyStringValue {
     pub value: Option<String>,
 }
 
+/// Mirrors Go models.LeaderboardItem (table leaderboard_items).
+#[derive(Debug, Clone, FromRow)]
+pub struct LeaderboardItem {
+    pub id: i64,
+    pub user_id: String,
+    #[sqlx(rename = "interval")]
+    pub interval: String,
+    #[sqlx(rename = "by")]
+    pub by: Option<i64>,
+    pub total: i64,
+    pub key: Option<String>,
+    pub created_at: i64,
+}
+
+/// Ranked leaderboard row (Go windows rank() per key partition).
+#[derive(Debug, Clone, FromRow)]
+pub struct LeaderboardItemRanked {
+    pub id: i64,
+    pub user_id: String,
+    #[sqlx(rename = "interval")]
+    pub interval: String,
+    #[sqlx(rename = "by")]
+    pub by: Option<i64>,
+    pub total: i64,
+    pub key: Option<String>,
+    pub created_at: i64,
+    pub rank: i64,
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct ProjectLabel {
     pub id: i64,
