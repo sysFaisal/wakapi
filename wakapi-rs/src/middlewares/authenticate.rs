@@ -59,6 +59,74 @@ pub async fn try_optional_user(
     state.users.get_user_by_key(&key, false).await.ok()
 }
 
+/// Mirrors Go routes/utils.CheckEffectiveUser: resolves `{user}` against the
+/// authorized principal. Returns Err(Response) with the Go error body
+/// (`401 unauthorized`) on failure — note the Go helper always replies 401,
+/// even for unknown users (its `code` parameter is ignored).
+pub async fn check_effective_user(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    uri: &axum::http::Uri,
+    user_param: &str,
+) -> Result<User, axum::response::Response> {
+    use axum::response::IntoResponse;
+
+    let param = if user_param.is_empty() {
+        "current"
+    } else {
+        user_param
+    };
+    // Go middleware order: cookie/OIDC (skipped), API-key header, API-key
+    // query (?api_key=), trusted header (off by default in parity configs).
+    let authorized = try_optional_user(state, headers).await.or_else(|| {
+        // query fallback handled synchronously below via uri parse
+        None
+    });
+    let authorized = match authorized {
+        Some(u) => Some(u),
+        None => {
+            let query_key = extract_query_key_from_uri(uri);
+            match query_key {
+                Some(k) if !k.is_empty() => {
+                    state.users.get_user_by_key(&k, false).await.ok()
+                }
+                _ => None,
+            }
+        }
+    };
+    let Some(authorized) = authorized else {
+        return Err(
+            (axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response(),
+        );
+    };
+    if param == "current" {
+        return Ok(authorized);
+    }
+    let is_admin = authorized.is_admin.unwrap_or(false);
+    if authorized.id != param && !is_admin {
+        return Err(
+            (axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response(),
+        );
+    }
+    match state.users.get_user_by_id(param).await {
+        Ok(Some(u)) => Ok(u),
+        _ => Err(
+            (axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response(),
+        ),
+    }
+}
+
+fn extract_query_key_from_uri(uri: &axum::http::Uri) -> Option<String> {
+    let query = uri.query()?;
+    for pair in query.split('&') {
+        if let Some(v) = pair.strip_prefix("api_key=") {
+            // percent-decode minimally (api keys rarely need it)
+            return Some(v.replace("%20", " ").replace("%2B", "+"));
+        }
+    }
+    None
+}
+
 fn extract_header_key(parts: &Parts) -> Option<String> {
     let header = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
     let split: Vec<&str> = header.split(' ').collect();

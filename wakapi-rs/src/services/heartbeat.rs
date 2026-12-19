@@ -19,6 +19,11 @@ impl HeartbeatService {
         self.repo.insert_batch(heartbeats).await
     }
 
+    /// Mirrors Go HeartbeatService.GetLatestByUser (no cache in Rust port).
+    pub async fn get_latest_by_user(&self, user_id: &str) -> Result<Option<Heartbeat>, AppError> {
+        self.repo.get_latest_by_user(user_id).await
+    }
+
     pub fn repo(&self) -> &HeartbeatRepository {
         &self.repo
     }

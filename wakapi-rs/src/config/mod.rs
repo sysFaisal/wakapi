@@ -35,6 +35,7 @@ pub struct AppConfig {
     pub heartbeat_max_age: String,
     pub custom_languages: HashMap<String, String>,
     pub canonical_language_names: HashMap<String, String>,
+    pub avatar_url_template: String,
 }
 
 impl Default for Config {
@@ -101,6 +102,7 @@ impl Default for AppConfig {
             heartbeat_max_age: "168h".to_string(),
             custom_languages,
             canonical_language_names,
+            avatar_url_template: "api/avatar/{username_hash}.svg".to_string(),
         }
     }
 }
@@ -154,6 +156,11 @@ impl Config {
             }
         }
         fallback.to_string()
+    }
+
+    /// Mirrors Go `serverConfig.GetPublicUrl` (trailing slash trimmed).
+    pub fn public_url(&self) -> String {
+        self.server.public_url.trim_end_matches('/').to_string()
     }
 
     pub fn listen_ipv4(&self) -> String {

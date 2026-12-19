@@ -100,6 +100,7 @@ server:
   listen_ipv4: 127.0.0.1
   port: {PORT}
   base_path: /
+  public_url: http://localhost:{PORT}
 db:
   name: {db_path}
   dialect: sqlite3
@@ -414,6 +415,61 @@ def build_cases():
         ("42-shields-unknown-user", "GET", "/api/compat/shields/v1/nope/interval:today", None, {}, "text"),
         ("43-shields-project-sharing", "GET",
          "/api/compat/shields/v1/user1/interval:today/project:proj", None, {}, "text"),
+        # ---- Fase 3.3: WakaTime compat part 1 ----
+        ("45-waka-user-current", "GET",
+         "/api/compat/wakatime/v1/users/current", None, auth, "json"),
+        ("46-waka-user-self", "GET",
+         "/api/compat/wakatime/v1/users/user1", None, auth, "json"),
+        ("47-waka-user-other", "GET",
+         "/api/compat/wakatime/v1/users/user1", None, u2_auth, "text"),
+        ("48-waka-user-noauth", "GET",
+         "/api/compat/wakatime/v1/users/current", None, {}, "text"),
+        ("49-waka-user-unknown-admin", "GET",
+         "/api/compat/wakatime/v1/users/nope", None, auth, "text"),
+        ("50-waka-summaries-range-today", "GET",
+         "/api/compat/wakatime/v1/users/current/summaries?range=today", None, auth, "json-drift"),
+        ("51-waka-summaries-range-7d", "GET",
+         "/api/compat/wakatime/v1/users/current/summaries?range=last_7_days", None, auth, "json-drift"),
+        ("52-waka-summaries-start-end", "GET",
+         f"/api/compat/wakatime/v1/users/current/summaries?start={yday}&end={today_s}", None, auth, "json-drift"),
+        ("53-waka-summaries-invalid-range", "GET",
+         "/api/compat/wakatime/v1/users/current/summaries?range=nope", None, auth, "text"),
+        ("54-waka-summaries-missing-start", "GET",
+         "/api/compat/wakatime/v1/users/current/summaries", None, auth, "text"),
+        ("55-waka-summaries-end-before-start", "GET",
+         f"/api/compat/wakatime/v1/users/current/summaries?start={today_s}&end={yday}", None, auth, "text"),
+        ("56-waka-summaries-u2-filter", "GET",
+         f"/api/compat/wakatime/v1/users/user2/summaries?range=today&project=proj", None, u2_auth, "json-drift"),
+        ("57-waka-stats-today-self", "GET",
+         "/api/compat/wakatime/v1/users/user1/stats/today", None, auth, "json-drift"),
+        ("58-waka-stats-v1-alias", "GET",
+         "/api/v1/users/user1/stats/last_7_days", None, auth, "json-drift"),
+        ("59-waka-stats-norange-self", "GET",
+         "/api/compat/wakatime/v1/users/user1/stats", None, auth, "json-drift"),
+        ("60-waka-stats-thirdparty-today", "GET",
+         "/api/compat/wakatime/v1/users/user1/stats/today", None, {}, "json-drift"),
+        ("61-waka-stats-thirdparty-filter", "GET",
+         "/api/compat/wakatime/v1/users/user1/stats/today?project=proj", None, {}, "text"),
+        ("62-waka-stats-unknown-user", "GET",
+         "/api/compat/wakatime/v1/users/nope/stats/today", None, {}, "text"),
+        ("63-waka-stats-invalid-range", "GET",
+         "/api/compat/wakatime/v1/users/user1/stats/nope", None, auth, "text"),
+        ("64-waka-stats-too-broad", "GET",
+         "/api/compat/wakatime/v1/users/user2/stats/any", None, {}, "text"),
+        ("65-waka-statusbar-self", "GET",
+         "/api/compat/wakatime/v1/users/current/statusbar/today", None, auth, "json-drift"),
+        ("66-waka-statusbar-v1", "GET",
+         "/api/v1/users/user1/statusbar/today", None, auth, "json-drift"),
+        ("67-waka-statusbar-invalid", "GET",
+         "/api/compat/wakatime/v1/users/current/statusbar/nope", None, auth, "text"),
+        ("68-waka-statusbar-noauth", "GET",
+         "/api/compat/wakatime/v1/users/current/statusbar/today", None, {}, "text"),
+        ("69-waka-alltime-self", "GET",
+         "/api/compat/wakatime/v1/users/current/all_time_since_today", None, auth, "json-drift"),
+        ("70-waka-alltime-filter", "GET",
+         "/api/compat/wakatime/v1/users/current/all_time_since_today?project=proj", None, auth, "json-drift"),
+        ("71-waka-alltime-other", "GET",
+         "/api/compat/wakatime/v1/users/user1/all_time_since_today", None, u2_auth, "text"),
     ]
 
 
@@ -526,6 +582,58 @@ def normalize_noise(kind, body):
     return body
 
 
+DRIFT_KEYS = {"date", "cached_at"}
+
+# Keys whose values are instants derived from "now" (range bounds). Go stores
+# nanoseconds, Rust milliseconds, and the two servers are queried seconds
+# apart, so values may legitimately differ by a few seconds.
+TIME_KEYS = {"start", "end", "from", "to"}
+
+
+def parse_time(s):
+    if not isinstance(s, str):
+        return None
+    try:
+        from datetime import datetime, timezone
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def strip_drift(obj):
+    """Remove wall-clock fields (Go time.Now) that legitimately differ between runs."""
+    if isinstance(obj, dict):
+        return {k: strip_drift(v) for k, v in obj.items() if k not in DRIFT_KEYS}
+    if isinstance(obj, list):
+        return [strip_drift(v) for v in obj]
+    return obj
+
+
+def time_eq(a, b, tol=6):
+    """True if both parse as timestamps within `tol` seconds (relative-now drift)."""
+    ta, tb = parse_time(a), parse_time(b)
+    if ta is None or tb is None:
+        return a == b
+    return abs((ta - tb).total_seconds()) <= tol
+
+
+def json_drift_eq(a, b):
+    """Structural equality tolerating drift only on TIME_KEYS instant values."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a) != set(b):
+            return False
+        for k in a:
+            if k in TIME_KEYS and isinstance(a[k], str) and isinstance(b[k], str):
+                if not time_eq(a[k], b[k]):
+                    return False
+            elif not json_drift_eq(a[k], b[k]):
+                return False
+        return True
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(json_drift_eq(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def compare(go, rs):
     rows = []
     ok = True
@@ -533,7 +641,28 @@ def compare(go, rs):
         g, r = go[name], rs[name]
         kind = g["kind"]
         status_eq = g["status"] == r["status"]
-        if kind in ("json",):
+        if kind in ("json-drift",):
+            try:
+                go_obj = strip_drift(json.loads(g["body"]))
+                rs_obj = strip_drift(json.loads(r["body"]))
+                eq = status_eq and json_drift_eq(go_obj, rs_obj)
+                if eq:
+                    detail = ""
+                else:
+                    # compact diff: first differing top-level keys
+                    keys = sorted(set(go_obj) | set(rs_obj)) if isinstance(go_obj, dict) else []
+                    diffs = []
+                    if go_obj != rs_obj:
+                        for k in keys:
+                            if go_obj.get(k) != rs_obj.get(k):
+                                diffs.append(f"{k}: go={json.dumps(go_obj.get(k))[:600]!r} rust={json.dumps(rs_obj.get(k))[:600]!r}")
+                    detail = "; ".join(diffs) or "objects differ"
+                gsum, rsum = go_obj, rs_obj
+            except Exception as e:
+                eq = False
+                detail = f"json parse error: {e}"
+                gsum, rsum = g["body"], r["body"]
+        elif kind in ("json",):
             try:
                 go_obj = json.loads(g["body"])
                 rs_obj = json.loads(r["body"])

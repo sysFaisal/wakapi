@@ -1,3 +1,5 @@
+pub mod compat_wakatime;
+
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -612,6 +614,15 @@ impl SummaryData {
 
     pub fn total_time_by(&self, t: u8) -> i64 {
         self.get_by_type(t).iter().map(|i| i.total).sum()
+    }
+
+    /// Mirrors Go Summary.TotalTimeByKey.
+    pub fn total_time_by_key(&self, t: u8, key: &str) -> i64 {
+        self.get_by_type(t)
+            .iter()
+            .filter(|i| i.key == key)
+            .map(|i| i.total)
+            .sum()
     }
 
     pub fn find_first_present_type(&self) -> Option<u8> {

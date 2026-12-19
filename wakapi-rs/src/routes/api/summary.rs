@@ -3,12 +3,13 @@ use std::collections::HashMap;
 use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{
-    DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, Utc,
+    Datelike, DateTime, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, SecondsFormat,
+    Utc,
 };
 
 use crate::errors::AppError;
 use crate::middlewares::authenticate::AuthUser;
-use crate::models::{Alias, Filters, Summary, SummaryItem};
+use crate::models::{Alias, Filters, Summary, SummaryData, SummaryItem, User};
 use crate::state::AppState;
 use crate::utils::UserTz;
 
@@ -30,7 +31,7 @@ fn zero_time() -> DateTime<FixedOffset> {
 }
 
 /// Mirrors Go helpers.ParseDateTimeTZ.
-fn parse_datetime(s: &str, tz: &UserTz) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn parse_datetime(s: &str, tz: &UserTz) -> Option<DateTime<FixedOffset>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Some(dt.fixed_offset());
     }
@@ -41,6 +42,243 @@ fn parse_datetime(s: &str, tz: &UserTz) -> Option<DateTime<FixedOffset>> {
         return Some(tz.midnight(date));
     }
     None
+}
+
+/// Effective timezone for a user (`User.TZ`): empty/invalid location falls
+/// back to the server local zone.
+pub(crate) fn user_tz(user: &User) -> UserTz {
+    UserTz::from_location(user.location_name())
+}
+
+/// Mirrors Go `utils.ResolveIANAZone`: for "Local", resolve the
+/// /etc/localtime symlink target when available. Note Go's `time.Local`
+/// String() is "Local" only when TZ is unset; with TZ set (e.g. "UTC") it
+/// reports that zone name and ResolveIANAZone returns it unchanged.
+pub(crate) fn resolve_iana_zone_name(tz: &UserTz) -> String {
+    match tz {
+        UserTz::Named(n) => n.to_string(),
+        UserTz::Local => {
+            if let Ok(env_tz) = std::env::var("TZ") {
+                let env_tz = env_tz.trim();
+                if !env_tz.is_empty() {
+                    let name = env_tz.strip_prefix(':').unwrap_or(env_tz);
+                    if !name.is_empty() {
+                        return name.to_string();
+                    }
+                }
+            }
+            if let Ok(target) = std::fs::read_link("/etc/localtime") {
+                let s = target.to_string_lossy();
+                if let Some(idx) = s.rfind("zoneinfo/") {
+                    return s[idx + "zoneinfo/".len()..].to_string();
+                }
+            }
+            "Local".to_string()
+        }
+    }
+}
+
+/// Go `time.Now().Zone()` name (zone abbreviation) for the server-local zone.
+/// With TZ set, Go reports that zone's abbreviation; otherwise the system
+/// zone abbreviation. ponytail: falls back to chrono's offset format when no
+/// IANA name can be resolved.
+pub(crate) fn local_zone_abbrev() -> String {
+    if let Ok(env_tz) = std::env::var("TZ") {
+        let env_tz = env_tz.trim();
+        if !env_tz.is_empty() {
+            let name = env_tz.strip_prefix(':').unwrap_or(env_tz);
+            if let Ok(tz) = name.parse::<chrono_tz::Tz>() {
+                return Utc::now().with_timezone(&tz).format("%Z").to_string();
+            }
+            if chrono::offset::Local::now().offset().local_minus_utc() == 0 {
+                return "UTC".to_string();
+            }
+        }
+    }
+    if let Ok(target) = std::fs::read_link("/etc/localtime") {
+        let s = target.to_string_lossy();
+        if let Some(idx) = s.rfind("zoneinfo/") {
+            let name = &s[idx + "zoneinfo/".len()..];
+            if let Ok(tz) = name.parse::<chrono_tz::Tz>() {
+                return Utc::now().with_timezone(&tz).format("%Z").to_string();
+            }
+        }
+    }
+    chrono::Local::now().format("%Z").to_string()
+}
+
+/// Format epoch ms as Go `time.Time` JSON (RFC3339Nano, UTC-aware).
+pub(crate) fn fmt_time_ms(ms: i64, tz: &UserTz) -> String {
+    DateTime::<Utc>::from_timestamp_millis(ms)
+        .map(|d| tz.to_local(d).to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        .unwrap_or_default()
+}
+
+/// `[:12] months ago` on a local datetime (Go `AddDate(0, -n, 0)`).
+fn sub_months_local(dt: DateTime<FixedOffset>, tz: &UserTz, months: u32) -> DateTime<FixedOffset> {
+    let date = dt.date_naive();
+    let target_month = date.month() as i32 - months as i32;
+    let (year, month) = {
+        let total = date.year() * 12 + (target_month - 1);
+        (total.div_euclid(12), total.rem_euclid(12) + 1)
+    };
+    let month = month as u32;
+    let max_day = {
+        let next = if month == 12 {
+            NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap()
+        } else {
+            NaiveDate::from_ymd_opt(year, month + 1, 1).unwrap()
+        };
+        let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+        (next - first).num_days()
+    };
+    let day = date.day().min(max_day as u32);
+    let target = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+    let naive = NaiveDateTime::new(target, dt.naive_local().time());
+    tz.from_local(naive).unwrap_or(dt)
+}
+
+/// Mirrors Go `helpers.ResolveIntervalRawTZ`: resolves any interval alias
+/// (Go's `ParseInterval`), returns None for unknown aliases.
+/// Aliases include display names like "Last 7 Days".
+pub(crate) fn resolve_interval_go(
+    interval: &str,
+    tz: &UserTz,
+    start_of_week: i64,
+) -> Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)> {
+    let canonical = canonical_interval_key_strict(interval)?;
+    let now = tz.now_local();
+    let today_date = now.date_naive();
+    let begin_today = tz.midnight(today_date);
+    let weekday = today_date.weekday().num_days_from_sunday() as i64;
+    let diff = (weekday - start_of_week).rem_euclid(7);
+    let begin_week = tz.midnight(today_date - Duration::days(diff));
+    let begin_month =
+        tz.midnight(NaiveDate::from_ymd_opt(today_date.year(), today_date.month(), 1).unwrap());
+    let begin_year = tz.midnight(NaiveDate::from_ymd_opt(today_date.year(), 1, 1).unwrap());
+
+    let (from, to) = match canonical {
+        "today" => (begin_today, now),
+        "day" => (begin_today - Duration::days(1), begin_today),
+        "24_hours" => (now - Duration::hours(24), now),
+        "week" => (begin_week, now),
+        "last_week" => (begin_week - Duration::days(7), begin_week),
+        "month" => (begin_month, now),
+        "last_month" => (begin_month.checked_sub_months(Months::new(1)).unwrap(), begin_month),
+        "year" => (begin_year, now),
+        "7_days" => (sub_days(tz, now, 7), now),
+        "Last 7 Days from Yesterday" => (
+            tz.midnight(today_date - Duration::days(8)),
+            tz.midnight(today_date - Duration::days(1)),
+        ),
+        "14_days" => (sub_days(tz, now, 14), now),
+        "30_days" => (sub_days(tz, now, 30), now),
+        "6_months" => (sub_months_local(now, tz, 6), now),
+        "12_months" => (sub_months_local(now, tz, 12), now),
+        "any" => (
+            tz.to_local(DateTime::<Utc>::from_timestamp(0, 0).unwrap()),
+            now,
+        ),
+        _ => return None,
+    };
+    Some((from, to))
+}
+
+/// Strict canonicalization incl. display-name aliases (models/interval.go).
+pub(crate) fn canonical_interval_key_strict(interval: &str) -> Option<&'static str> {
+    Some(match interval {
+        "today" | "Today" => "today",
+        "day" | "yesterday" | "Yesterday" => "day",
+        "24_hours" | "last_24_hours" | "last_day" | "Last 24 Hours" => "24_hours",
+        "week" | "This Week" => "week",
+        "last_week" | "Last Week" => "last_week",
+        "month" | "This Month" => "month",
+        "last_month" | "Last Month" => "last_month",
+        "year" | "This Year" => "year",
+        "7_days" | "last_7_days" | "Last 7 Days" => "7_days",
+        "Last 7 Days from Yesterday" => "Last 7 Days from Yesterday",
+        "14_days" | "last_14_days" | "Last 14 Days" => "14_days",
+        "30_days" | "last_30_days" | "Last 30 Days" => "30_days",
+        "6_months" | "last_6_months" | "Last 6 Months" => "6_months",
+        "12_months" | "last_12_months" | "last_year" | "Last 12 Months" => "12_months",
+        "any" | "all_time" | "All Time" => "any",
+        _ => return None,
+    })
+}
+
+/// Human-readable display name (models.IntervalKey.GetHumanReadable):
+/// first alias starting with an uppercase letter.
+pub(crate) fn interval_human_readable(canonical_key: &str) -> &'static str {
+    match canonical_key {
+        "today" => "Today",
+        "day" => "Yesterday",
+        "24_hours" => "Last 24 Hours",
+        "week" => "This Week",
+        "last_week" => "Last Week",
+        "month" => "This Month",
+        "last_month" => "Last Month",
+        "year" => "This Year",
+        "7_days" => "Last 7 Days",
+        "Last 7 Days from Yesterday" => "Last 7 Days from Yesterday",
+        "14_days" => "Last 14 Days",
+        "30_days" => "Last 30 Days",
+        "6_months" => "Last 6 Months",
+        "12_months" => "Last 12 Months",
+        "any" => "All Time",
+        _ => "",
+    }
+}
+
+/// Mirrors Go `helpers.ResolveMaximumRange`: returns the interval alias
+/// (index [1]) for the maximum allowed sharing window, or None when
+/// `days == 0`.
+pub(crate) fn resolve_maximum_range_alias(days: i64) -> Option<&'static str> {
+    if days == 0 {
+        return None;
+    }
+    if days < 0 {
+        return Some("all_time");
+    }
+    if days < 7 {
+        return Some("last_24_hours");
+    }
+    if days < 14 {
+        return Some("last_7_days");
+    }
+    if days < 30 {
+        return Some("last_14_days");
+    }
+    if days < 184 {
+        return Some("last_30_days");
+    }
+    if days < 366 {
+        return Some("last_6_months");
+    }
+    Some("last_12_months")
+}
+
+/// Mirrors Go `utils.SplitRangeByDays`: splits [from, to) at day boundaries
+/// in the location carried by `from` (here: the explicit `tz`, which is the
+/// user/request timezone used by the callers).
+pub(crate) fn split_range_by_days_ms(from_ms: i64, to_ms: i64, tz: &UserTz) -> Vec<(i64, i64)> {
+    let mut intervals = Vec::new();
+    let mut t1 = from_ms;
+    while t1 < to_ms {
+        let Some(utc) = DateTime::<Utc>::from_timestamp_millis(t1) else {
+            break;
+        };
+        let local_date = tz.to_local(utc).date_naive();
+        let begin_ms = tz.midnight(local_date).timestamp_millis();
+        let t2_candidate = begin_ms + 86_400_000;
+        if t2_candidate == t1 {
+            t1 = begin_ms + 2 * 86_400_000;
+            continue;
+        }
+        let t2 = t2_candidate.min(to_ms);
+        intervals.push((t1, t2));
+        t1 = t2;
+    }
+    intervals
 }
 
 fn sub_days(tz: &UserTz, now: DateTime<FixedOffset>, days: i64) -> DateTime<FixedOffset> {
@@ -560,6 +798,226 @@ pub async fn aliased_total_secs(
         }
     }
     Ok(0)
+}
+
+/// Full `Aliased` equivalent returning a `SummaryData` with from_ms/to_ms
+/// already in the user's TZ (ms are TZ-independent instants). Honors
+/// `SelectFilteredOnly` fast path like Go's `Retrieve` (single-type filter:
+/// keep only that type, apply filter) when set; otherwise the generic
+/// retrieve path (which recomputes from durations when filters exist).
+/// `with_details` mirrors Go's `IsProjectDetails` gate for branches/entities.
+pub(crate) async fn aliased_summary(
+    state: &AppState,
+    user: &User,
+    from_ms: i64,
+    to_ms: i64,
+    filters_in: &Filters,
+    select_filtered_only: bool,
+) -> Result<SummaryData, AppError> {
+    let mut filters = filters_in.clone();
+    let aliases = state.aliases.get_by_user(&user.id).await?;
+    let project_labels = state
+        .project_labels
+        .get_by_user(&user.id)
+        .await
+        .unwrap_or_default();
+    let all_projects = state
+        .heartbeats
+        .repo()
+        .distinct_projects(&user.id)
+        .await
+        .unwrap_or_default();
+
+    // Aliased(): filter post-processing — project labels reverse, then aliases reverse.
+    if !filters.project_exists() && Filters::exists(&filters.label) {
+        let grouped = state
+            .project_labels
+            .get_by_user_grouped_inverted(&user.id)
+            .await
+            .unwrap_or_default();
+        for l in filters.label.clone() {
+            if let Some(rows) = grouped.get(&l) {
+                for row in rows {
+                    if let Some(pk) = row.project_key.as_deref() {
+                        filters.project.push(pk.to_string());
+                    }
+                }
+            }
+        }
+    }
+    expand_filter_aliases(&mut filters.project, SUMMARY_PROJECT, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.os, SUMMARY_OS, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.language, SUMMARY_LANGUAGE, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.editor, SUMMARY_EDITOR, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.machine, SUMMARY_MACHINE, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.branch, SUMMARY_BRANCH, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.category, 8, &aliases, &all_projects);
+
+    let with_details = filters.is_project_details() && !select_filtered_only;
+
+    let mut data = if select_filtered_only
+        && filters.count_distinct_types() == 1
+        && !filters.is_empty()
+    {
+        // Go Retrieve special case (single type + SelectFilteredOnly):
+        // fetch persisted (or recompute) without filtering, then KeepOnly +
+        // ApplyFilter. The Rust retrieve() with filters recomputes from
+        // durations and applies match_duration, which yields the same items
+        // for the kept type; other types must be cleared afterwards.
+        let mut d = state
+            .summaries
+            .retrieve(from_ms, to_ms, user, &filters, None)
+            .await?;
+        // KeepOnly: clear every type except the filtered one.
+        let keep = one_filter_entity(&filters);
+        for t in crate::models::all_summary_types() {
+            if t != keep {
+                if let Some(list) = d.get_by_type_mut(t) {
+                    list.clear();
+                }
+            }
+        }
+        // ApplyFilter already enforced by match_duration on durations; the
+        // kept list is already filtered. Keep labels handling below.
+        d
+    } else if select_filtered_only && filters.is_empty() {
+        // WithSelectFilteredOnly on empty filters: flag set but no filter;
+        // Go Retrieve falls through to plain retrieve of persisted summaries.
+        state
+            .summaries
+            .retrieve(from_ms, to_ms, user, &Filters::default(), None)
+            .await?
+    } else {
+        state
+            .summaries
+            .retrieve(from_ms, to_ms, user, &filters, None)
+            .await?
+    };
+
+    let canonical_map = &state.config.app.canonical_language_names;
+
+    let mut projects = apply_aliases(std::mem::take(&mut data.projects), SUMMARY_PROJECT, &aliases, canonical_map);
+    let mut languages = apply_aliases(std::mem::take(&mut data.languages), SUMMARY_LANGUAGE, &aliases, canonical_map);
+    let mut editors = apply_aliases(std::mem::take(&mut data.editors), SUMMARY_EDITOR, &aliases, canonical_map);
+    let mut operating_systems = apply_aliases(
+        std::mem::take(&mut data.operating_systems),
+        SUMMARY_OS,
+        &aliases,
+        canonical_map,
+    );
+    let mut machines = apply_aliases(std::mem::take(&mut data.machines), SUMMARY_MACHINE, &aliases, canonical_map);
+    let mut categories = apply_aliases(
+        std::mem::take(&mut data.categories),
+        SUMMARY_CATEGORY,
+        &aliases,
+        canonical_map,
+    );
+    // Branches/entities are kept here so FillMissing can fill them like Go;
+    // they are cleared after fill_missing when not project-details.
+    let mut branches = apply_aliases(
+        std::mem::take(&mut data.branches),
+        SUMMARY_BRANCH,
+        &aliases,
+        canonical_map,
+    );
+    let mut entities = std::mem::take(&mut data.entities);
+
+    // withProjectLabels -> FillBy(Project, Label) -> FillMissing.
+    let project_totals: HashMap<String, i64> = projects
+        .iter()
+        .map(|p| (p.key.clone(), p.total))
+        .collect();
+    let mut label_map: HashMap<String, i64> = HashMap::new();
+    for l in &project_labels {
+        let pk = l.project_key.as_deref().unwrap_or("");
+        let lb = l.label.as_deref().unwrap_or("");
+        if let Some(&total) = project_totals.get(pk) {
+            *label_map.entry(lb.to_string()).or_insert(0) += total;
+        }
+    }
+    let mut labels: Vec<SummaryItem> = label_map
+        .into_iter()
+        .filter(|(_, t)| *t > 0)
+        .map(|(key, total)| SummaryItem { key, total })
+        .collect();
+    let project_total: i64 = projects.iter().map(|i| i.total).sum();
+    let labels_total: i64 = labels.iter().map(|i| i.total).sum();
+    let default_total = project_total - labels_total;
+    if default_total > 0 {
+        if let Some(existing) = labels.iter_mut().find(|i| i.key == "default") {
+            existing.total = default_total;
+        } else {
+            labels.push(SummaryItem {
+                key: "default".to_string(),
+                total: default_total,
+            });
+        }
+    }
+
+    fill_missing(
+        &mut projects,
+        &mut languages,
+        &mut editors,
+        &mut operating_systems,
+        &mut machines,
+        &mut labels,
+        &mut branches,
+        &mut entities,
+        &mut categories,
+    );
+
+    // Go Aliased: after FillMissing, branches/entities are nilled unless
+    // project-details (project filter set and not SelectFilteredOnly).
+    if !with_details {
+        branches.clear();
+        entities.clear();
+    }
+
+    sort_items(&mut projects);
+    sort_items(&mut languages);
+    sort_items(&mut editors);
+    sort_items(&mut operating_systems);
+    sort_items(&mut machines);
+    sort_items(&mut labels);
+    sort_items(&mut categories);
+    sort_items(&mut branches);
+    sort_items(&mut entities);
+
+    data.projects = projects;
+    data.languages = languages;
+    data.editors = editors;
+    data.operating_systems = operating_systems;
+    data.machines = machines;
+    data.labels = labels;
+    data.branches = branches;
+    data.entities = entities;
+    data.categories = categories;
+    data.user_id = user.id.clone();
+    Ok(data)
+}
+
+fn one_filter_entity(filters: &Filters) -> u8 {
+    if Filters::exists(&filters.project) {
+        crate::models::SUMMARY_PROJECT
+    } else if Filters::exists(&filters.os) {
+        crate::models::SUMMARY_OS
+    } else if Filters::exists(&filters.language) {
+        crate::models::SUMMARY_LANGUAGE
+    } else if Filters::exists(&filters.editor) {
+        crate::models::SUMMARY_EDITOR
+    } else if Filters::exists(&filters.machine) {
+        crate::models::SUMMARY_MACHINE
+    } else if Filters::exists(&filters.label) {
+        crate::models::SUMMARY_LABEL
+    } else if Filters::exists(&filters.branch) {
+        crate::models::SUMMARY_BRANCH
+    } else if Filters::exists(&filters.category) {
+        crate::models::SUMMARY_CATEGORY
+    } else if Filters::exists(&filters.ai_model) {
+        crate::models::SUMMARY_AI_MODEL
+    } else {
+        crate::models::SUMMARY_PROJECT
+    }
 }
 
 pub async fn get(

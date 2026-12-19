@@ -1,5 +1,6 @@
 pub mod avatar;
 pub mod badge;
+pub mod compat_wakatime;
 pub mod diagnostics;
 pub mod health;
 pub mod heartbeat;
@@ -38,4 +39,39 @@ pub fn router() -> Router<AppState> {
         )
         .route("/summary", get(summary::get))
         .route("/summary/", get(summary::get))
+        // Fase 3.3: WakaTime v1 compat (registered in Go main.go under /api)
+        .route(
+            "/compat/wakatime/v1/users/{user}",
+            get(compat_wakatime::get_user),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/summaries",
+            get(compat_wakatime::get_summaries),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/stats/{range}",
+            get(compat_wakatime::get_stats),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/stats",
+            get(compat_wakatime::get_stats_norange),
+        )
+        .route(
+            "/v1/users/{user}/stats/{range}",
+            get(compat_wakatime::get_stats),
+        )
+        .route("/v1/users/{user}/stats", get(compat_wakatime::get_stats_norange))
+        .route("/users/{user}/statusbar/{range}", get(compat_wakatime::get_statusbar))
+        .route(
+            "/v1/users/{user}/statusbar/{range}",
+            get(compat_wakatime::get_statusbar),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/statusbar/{range}",
+            get(compat_wakatime::get_statusbar),
+        )
+        .route(
+            "/compat/wakatime/v1/users/{user}/all_time_since_today",
+            get(compat_wakatime::get_all_time),
+        )
 }

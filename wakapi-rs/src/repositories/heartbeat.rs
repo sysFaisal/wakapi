@@ -152,6 +152,19 @@ impl HeartbeatRepository {
         Ok(t)
     }
 
+    /// Mirrors Go HeartbeatRepository.GetLatestByUser (ORDER BY time DESC LIMIT 1).
+    /// Returns None when the user has no heartbeats (Go returns a zero struct
+    /// without error; callers there then fill zero values).
+    pub async fn get_latest_by_user(&self, user_id: &str) -> Result<Option<Heartbeat>, AppError> {
+        let row = sqlx::query_as::<_, Heartbeat>(
+            "SELECT * FROM heartbeats WHERE user_id = ? ORDER BY time DESC LIMIT 1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
     pub async fn get_first_all(&self) -> Result<Vec<(String, i64)>, AppError> {
         let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
             "SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id",
