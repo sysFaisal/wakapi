@@ -1,0 +1,88 @@
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::header::USER_AGENT;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Value};
+
+use crate::errors::AppError;
+use crate::middlewares::authenticate::AuthUser;
+use crate::models::HeartbeatInput;
+use crate::state::AppState;
+use crate::utils::parse_go_duration_ms;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub async fn post(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser<true>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let parsed: Value = serde_json::from_slice(&body)
+        .map_err(|e| AppError::BadRequest(format!("invalid JSON: {}", e)))?;
+
+    let items: Vec<Value> = match parsed {
+        Value::Array(items) => items,
+        Value::Object(_) => vec![parsed],
+        _ => return Err(AppError::BadRequest("invalid heartbeat object".to_string())),
+    };
+
+    let user_agent_header = headers
+        .get(USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    let max_age_ms = parse_go_duration_ms(&state.config.app.heartbeat_max_age)
+        .map_err(AppError::Internal)?;
+    let now = now_ms();
+
+    let mut responses: Vec<Value> = Vec::with_capacity(items.len());
+    let mut valid = Vec::new();
+
+    for item in items {
+        match serde_json::from_value::<HeartbeatInput>(item) {
+            Ok(input) => match input.into_heartbeat(&user.id, &user_agent_header, max_age_ms, now) {
+                Ok(hb) => {
+                    valid.push(hb);
+                    responses.push(json!([{"data": null, "error": null}, 201]));
+                }
+                Err(msg) => {
+                    responses.push(json!([{"data": null, "error": msg}, 400]));
+                }
+            },
+            Err(_) => {
+                responses.push(json!([{"data": null, "error": "invalid heartbeat object"}, 400]));
+            }
+        }
+    }
+
+    if !valid.is_empty() {
+        state.heartbeats.insert_batch(&valid).await?;
+        if !user.has_data {
+            state.users.set_has_data(&user.id).await?;
+        }
+    }
+
+    let all_invalid = responses
+        .iter()
+        .all(|r| r.get(1).and_then(|s| s.as_i64()) != Some(201));
+    if all_invalid {
+        return Err(AppError::BadRequest(
+            "no valid heartbeat object given".to_string(),
+        ));
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "responses": responses })),
+    )
+        .into_response())
+}

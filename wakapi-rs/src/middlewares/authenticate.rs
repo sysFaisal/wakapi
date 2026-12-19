@@ -1,0 +1,55 @@
+use std::collections::HashMap;
+
+use axum::extract::{FromRequestParts, Query};
+use axum::http::header::AUTHORIZATION;
+use axum::http::request::Parts;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+use crate::errors::AppError;
+use crate::models::User;
+use crate::state::AppState;
+
+/// Authenticated user extracted from the API key (Authorization Basic/Bearer or ?api_key=).
+/// `FULL_ACCESS = true` rejects readonly keys from `api_keys` (heartbeat routes).
+pub struct AuthUser<const FULL_ACCESS: bool>(pub User);
+
+impl<const FULL_ACCESS: bool> FromRequestParts<AppState> for AuthUser<FULL_ACCESS> {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        // TODO Phase 0+: cookie, OIDC, trusted header auth.
+        let key = extract_header_key(parts).or_else(|| extract_query_key(parts));
+
+        let key = match key {
+            Some(k) if !k.is_empty() => k,
+            _ => return Err(AppError::Unauthorized),
+        };
+
+        match state.users.get_user_by_key(&key, FULL_ACCESS).await {
+            Ok(user) => Ok(AuthUser(user)),
+            Err(_) => Err(AppError::Unauthorized),
+        }
+    }
+}
+
+fn extract_header_key(parts: &Parts) -> Option<String> {
+    let header = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let split: Vec<&str> = header.split(' ').collect();
+    if split.len() != 2 || (split[0] != "Basic" && split[0] != "Bearer") {
+        return None;
+    }
+    let decoded = STANDARD.decode(split[1]).ok()?;
+    let key = String::from_utf8(decoded).ok()?;
+    Some(key.trim().to_string())
+}
+
+fn extract_query_key(parts: &Parts) -> Option<String> {
+    let Query(params) = Query::<HashMap<String, String>>::try_from_uri(&parts.uri).ok()?;
+    params
+        .get("api_key")
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+}

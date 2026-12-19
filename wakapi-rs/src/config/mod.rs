@@ -1,0 +1,98 @@
+use std::path::Path;
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub db: DbConfig,
+    pub app: AppConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub port: u16,
+    pub listen_ipv4: Option<String>,
+    pub base_path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct DbConfig {
+    pub name: String,
+    pub dialect: String,
+    pub max_conn: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub heartbeat_max_age: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            db: DbConfig::default(),
+            app: AppConfig::default(),
+        }
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            port: 3000,
+            listen_ipv4: Some("127.0.0.1".to_string()),
+            base_path: "/".to_string(),
+        }
+    }
+}
+
+impl Default for DbConfig {
+    fn default() -> Self {
+        Self {
+            name: "wakapi_db.db".to_string(),
+            dialect: "sqlite3".to_string(),
+            max_conn: 10,
+        }
+    }
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            heartbeat_max_age: "168h".to_string(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path.as_ref())
+            .map_err(|e| format!("failed to read config {:?}: {}", path.as_ref(), e))?;
+        let cfg: Config =
+            serde_yaml::from_str(&raw).map_err(|e| format!("failed to parse config: {}", e))?;
+        if cfg.db.dialect != "sqlite3" {
+            return Err(format!(
+                "unsupported db dialect '{}': only sqlite3 is supported in Phase 0",
+                cfg.db.dialect
+            ));
+        }
+        crate::utils::parse_go_duration_ms(&cfg.app.heartbeat_max_age)
+            .map_err(|e| format!("invalid app.heartbeat_max_age: {}", e))?;
+        Ok(cfg)
+    }
+
+    pub fn listen_ipv4(&self) -> String {
+        self.server
+            .listen_ipv4
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "-")
+            .unwrap_or("127.0.0.1")
+            .to_string()
+    }
+}
