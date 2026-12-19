@@ -95,8 +95,12 @@ async fn main() {
             }
         });
     }
+    // ponytail: Axum 0.8 nest does not match the bare "/api" prefix (empty
+    // remainder), which Go's chi mount handles as "/". Merge a prefixed copy
+    // of just the root route; upgrade if more bare-prefix routes appear.
     let app = Router::new()
         .nest("/api", api::router())
+        .route("/api/", axum::routing::get(wakapi_rs::routes::api::root::get))
         .with_state(state);
 
     let host = config.listen_ipv4();

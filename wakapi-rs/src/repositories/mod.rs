@@ -1,4 +1,5 @@
 pub mod alias;
+pub mod diagnostics;
 pub mod duration;
 pub mod heartbeat;
 pub mod key_value;

@@ -2,6 +2,7 @@ use sqlx::SqlitePool;
 
 use crate::config::Config;
 use crate::repositories::alias::AliasRepository;
+use crate::repositories::diagnostics::DiagnosticsRepository;
 use crate::repositories::duration::DurationRepository;
 use crate::repositories::heartbeat::HeartbeatRepository;
 use crate::repositories::key_value::KeyValueRepository;
@@ -11,6 +12,7 @@ use crate::repositories::summary::SummaryRepository;
 use crate::repositories::user::UserRepository;
 use crate::services::aggregation::AggregationService;
 use crate::services::alias::AliasService;
+use crate::services::diagnostics::DiagnosticsService;
 use crate::services::duration::DurationService;
 use crate::services::heartbeat::HeartbeatService;
 use crate::services::key_value::KeyValueService;
@@ -32,6 +34,7 @@ pub struct AppState {
     pub durations: DurationService,
     pub summaries: SummaryService,
     pub aggregation: AggregationService,
+    pub diagnostics: DiagnosticsService,
 }
 
 impl AppState {
@@ -44,6 +47,7 @@ impl AppState {
         let project_label_repo = ProjectLabelRepository::new(pool.clone());
         let duration_repo = DurationRepository::new(pool.clone());
         let summary_repo = SummaryRepository::new(pool.clone());
+        let diagnostics_repo = DiagnosticsRepository::new(pool.clone());
         let custom_languages = config.app.custom_languages.clone();
 
         let user_service = UserService::new(user_repo);
@@ -73,6 +77,7 @@ impl AppState {
             durations,
             summaries,
             aggregation,
+            diagnostics: DiagnosticsService::new(diagnostics_repo),
         }
     }
 }

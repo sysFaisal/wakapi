@@ -1,5 +1,8 @@
+pub mod avatar;
+pub mod diagnostics;
 pub mod health;
 pub mod heartbeat;
+pub mod root;
 pub mod summary;
 
 use axum::routing::{get, post};
@@ -9,6 +12,7 @@ use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/", get(root::get))
         .route("/health", get(health::get))
         .route("/heartbeat", post(heartbeat::post))
         .route("/heartbeats", post(heartbeat::post))
@@ -24,6 +28,8 @@ pub fn router() -> Router<AppState> {
             "/compat/wakatime/v1/users/{user}/heartbeats.bulk",
             post(heartbeat::post),
         )
+        .route("/plugins/errors", post(diagnostics::post))
+        .route("/avatar/{*rest}", get(avatar::get))
         .route("/summary", get(summary::get))
         .route("/summary/", get(summary::get))
 }

@@ -13,6 +13,20 @@ pub enum AppError {
     Internal(String),
 }
 
+/// Mirrors Go `net/http` NotFound: status 404, plain-text content type,
+/// and body `404 page not found\n` (plus `X-Content-Type-Options: nosniff`).
+pub fn go_not_found_response() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (axum::http::header::HeaderName::from_static("x-content-type-options"), "nosniff"),
+        ],
+        "404 page not found\n",
+    )
+        .into_response()
+}
+
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
         AppError::Internal(e.to_string())

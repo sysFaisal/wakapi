@@ -5,6 +5,22 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Diagnostics {
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub architecture: Option<String>,
+    #[serde(default)]
+    pub plugin: Option<String>,
+    #[serde(default)]
+    pub cli_version: Option<String>,
+    #[serde(default)]
+    pub logs: Option<String>,
+    #[serde(default)]
+    pub stacktrace: Option<String>,
+}
+
 pub const SUMMARY_PROJECT: u8 = 0;
 pub const SUMMARY_LANGUAGE: u8 = 1;
 pub const SUMMARY_EDITOR: u8 = 2;

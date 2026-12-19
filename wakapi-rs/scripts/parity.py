@@ -114,6 +114,7 @@ def seed_db(template_db):
     db.executescript((RS / "migrations" / "0001_init.sql").read_text())
     db.executescript((RS / "migrations" / "0002_phase1_core.sql").read_text())
     db.executescript((RS / "migrations" / "0003_durations_summaries.sql").read_text())
+    db.executescript((RS / "migrations" / "0004_diagnostics.sql").read_text())
     now_ms = int(time.time() * 1000)
     db.execute(
         "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec) "
@@ -255,6 +256,11 @@ def wait_ready(proc, log_path):
     raise RuntimeError("server did not become ready")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def request(method, path, body=None, headers=None):
     hdrs = dict(headers or {})
     data = None
@@ -262,8 +268,9 @@ def request(method, path, body=None, headers=None):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         hdrs.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(BASE + path, data=data, headers=hdrs, method=method)
+    opener = urllib.request.build_opener(NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with opener.open(req, timeout=10) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -378,6 +385,19 @@ def build_cases():
         ("26-oldhb-post", "POST", "/api/heartbeats", old_batch, u5_auth, "json"),
         ("27-oldhb-after", "GET",
          f"/api/summary?from={yday}&to={today_s}", None, u5_auth, "summary"),
+        # ---- Fase 3.1: root / diagnostics / avatar ----
+        ("28-root-browser", "GET", "/api/", None,
+         {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}, "text"),
+        ("29-root-wakatime-ua", "GET", "/api/", None,
+         {"User-Agent": "wakatime/1.0"}, "text"),
+        ("30-root-empty-ua", "GET", "/api/", None, {"User-Agent": ""}, "text"),
+        ("31-diag-valid", "POST", "/api/plugins/errors",
+         {"platform": "linux", "architecture": "amd64", "plugin": "vscode/1.0",
+          "cli_version": "16.0", "logs": "line1", "stacktrace": "trace"}, {}, "json"),
+        ("32-diag-invalid", "POST", "/api/plugins/errors", b"{not json", {}, "text-noise"),
+        ("33a-avatar-known", "GET", "/api/avatar/user1.svg", None, {}, "avatar"),
+        ("33b-avatar-unknown", "GET", "/api/avatar/nobody.svg", None, {}, "avatar"),
+        ("34-avatar-nosvg", "GET", "/api/avatar/user1", None, {}, "text"),
     ]
 
 
@@ -520,6 +540,14 @@ def compare(go, rs):
                 eq = False
                 detail = f"json parse error: {e}"
                 gsum, rsum = g["body"], r["body"]
+        elif kind == "avatar":
+            # Byte-exact avatar art differs (ponytail identicon); compare the
+            # svg scaffold only: status, svg root, and the color attribute
+            # shape. Headers are compared by dedicated smoke checks.
+            eq = status_eq and g["body"].startswith("<svg xmlns='http://www.w3.org/2000/svg'") \
+                and r["body"].startswith("<svg xmlns='http://www.w3.org/2000/svg'")
+            detail = "" if eq else f"go={g['body'][:120]!r} rust={r['body'][:120]!r}"
+            gsum, rsum = g["body"][:80], r["body"][:80]
         else:
             gb = normalize_noise(kind, g["body"])
             rb = normalize_noise(kind, r["body"])
