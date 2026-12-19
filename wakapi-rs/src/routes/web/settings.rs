@@ -1,12 +1,12 @@
 //! Port of Go `routes/settings.go` (backend only — HTML UI is Fase 5).
 
+use axum::Router;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
 use axum::http::HeaderValue;
+use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
 
 use crate::middlewares::authenticate::WebUser;
 use crate::state::AppState;
@@ -24,11 +24,7 @@ pub fn router() -> Router<AppState> {
 /// Reproduces `routeutils.WithSessionMessages`: flashes are consumed from the
 /// request session and the (possibly empty) session is re-saved on every
 /// render — Go's `CookieStore.Save` always writes a `Set-Cookie`.
-async fn index(
-    State(state): State<AppState>,
-    user: WebUser,
-    headers: HeaderMap,
-) -> Response {
+async fn index(State(state): State<AppState>, user: WebUser, headers: HeaderMap) -> Response {
     let mut session = cookie::read_cookie(&headers, SESSION_COOKIE_NAME)
         .and_then(|v| cookie::decode_session_cookie(&state.config, &v).ok())
         .unwrap_or_default();

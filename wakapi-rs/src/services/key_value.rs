@@ -30,4 +30,9 @@ impl KeyValueService {
     pub async fn put_string(&self, key: &str, value: &str) -> Result<(), AppError> {
         self.repo.set(key, value).await
     }
+
+    /// Go `KeyValueService.DeleteString`.
+    pub async fn delete_string(&self, key: &str) -> Result<(), AppError> {
+        self.repo.delete(key).await
+    }
 }

@@ -24,11 +24,7 @@ impl UserService {
         if let Some(user) = self.repo.find_by_user_api_key(key).await? {
             return Ok(user);
         }
-        if let Some(user) = self
-            .repo
-            .find_by_api_key(key, require_full_access)
-            .await?
-        {
+        if let Some(user) = self.repo.find_by_api_key(key, require_full_access).await? {
             return Ok(user);
         }
         Err(AppError::Unauthorized)
@@ -37,6 +33,31 @@ impl UserService {
     /// Mirrors Go UserService.GetUserById (Ok(None) when missing).
     pub async fn get_user_by_id(&self, id: &str) -> Result<Option<User>, AppError> {
         self.repo.find_by_id(id).await
+    }
+
+    /// Mirrors Go UserService.GetUserByEmail (validates syntax; MX check is
+    /// ponytail-skipped in Rust, see README known gaps).
+    pub async fn get_user_by_email(&self, email: &str) -> Result<Option<User>, AppError> {
+        if email.is_empty() || !crate::utils::valid_email(email) {
+            return Ok(None);
+        }
+        self.repo.find_by_email(email).await
+    }
+
+    /// Mirrors Go UserService.CreateOrGet: insert with GORM defaults, return
+    /// `(user, created)`; an existing id is returned untouched.
+    pub async fn create_or_get(
+        &self,
+        user: &User,
+        password_hash: &str,
+    ) -> Result<(User, bool), AppError> {
+        self.repo.insert_or_get(user, password_hash).await
+    }
+
+    /// Mirrors Go UserService.Update (cache flush is a no-op here).
+    pub async fn update(&self, user: &User) -> Result<User, AppError> {
+        self.repo.update_all(user).await?;
+        Ok(user.clone())
     }
 
     pub async fn set_has_data(&self, user_id: &str) -> Result<(), AppError> {
@@ -57,15 +78,11 @@ impl UserService {
     /// in server-local time (Go `datetime.BeginOfHour` uses the local zone).
     pub async fn get_active(&self, inactive_days: i64) -> Result<Vec<User>, AppError> {
         use chrono::{Duration as ChronoDuration, TimeZone, Timelike, Utc};
-        let min_local_naive =
-            (Utc::now() - ChronoDuration::days(inactive_days)).naive_utc();
+        let min_local_naive = (Utc::now() - ChronoDuration::days(inactive_days)).naive_utc();
         // BeginOfHour in Local: convert instant to local, truncate, back.
         let utc = chrono::DateTime::<Utc>::from_naive_utc_and_offset(min_local_naive, Utc);
         let local = utc.with_timezone(&chrono::Local);
-        let begin = local
-            .date_naive()
-            .and_hms_opt(local.hour(), 0, 0)
-            .unwrap();
+        let begin = local.date_naive().and_hms_opt(local.hour(), 0, 0).unwrap();
         let begin_local = chrono::Local
             .from_local_datetime(&begin)
             .earliest()

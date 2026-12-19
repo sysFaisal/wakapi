@@ -76,10 +76,7 @@ impl FromRequestParts<AppState> for WebUser {
 /// Optional principal lookup for public routes (`/api/badge/`, compat APIs):
 /// returns the user when a valid API key is presented, else None. Mirrors the
 /// Go optional-auth middleware used by the badge handler.
-pub async fn try_optional_user(
-    state: &AppState,
-    headers: &axum::http::HeaderMap,
-) -> Option<User> {
+pub async fn try_optional_user(state: &AppState, headers: &axum::http::HeaderMap) -> Option<User> {
     // Go optional auth tries the cookie modality first.
     if let Some(user) = try_user_by_cookie(state, headers).await {
         return Some(user);
@@ -90,9 +87,10 @@ pub async fn try_optional_user(
         .and_then(|h| {
             let split: Vec<&str> = h.split(' ').collect();
             if split.len() == 2 && (split[0] == "Basic" || split[0] == "Bearer") {
-                STANDARD.decode(split[1]).ok().and_then(|b| {
-                    String::from_utf8(b).ok().map(|s| s.trim().to_string())
-                })
+                STANDARD
+                    .decode(split[1])
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok().map(|s| s.trim().to_string()))
             } else {
                 None
             }
@@ -129,32 +127,24 @@ pub async fn check_effective_user(
         None => {
             let query_key = extract_query_key_from_uri(uri);
             match query_key {
-                Some(k) if !k.is_empty() => {
-                    state.users.get_user_by_key(&k, false).await.ok()
-                }
+                Some(k) if !k.is_empty() => state.users.get_user_by_key(&k, false).await.ok(),
                 _ => None,
             }
         }
     };
     let Some(authorized) = authorized else {
-        return Err(
-            (axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response(),
-        );
+        return Err((axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response());
     };
     if param == "current" {
         return Ok(authorized);
     }
     let is_admin = authorized.is_admin.unwrap_or(false);
     if authorized.id != param && !is_admin {
-        return Err(
-            (axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response(),
-        );
+        return Err((axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response());
     }
     match state.users.get_user_by_id(param).await {
         Ok(Some(u)) => Ok(u),
-        _ => Err(
-            (axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response(),
-        ),
+        _ => Err((axum::http::StatusCode::UNAUTHORIZED, "401 unauthorized").into_response()),
     }
 }
 

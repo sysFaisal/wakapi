@@ -12,6 +12,8 @@ pub struct Config {
     pub app: AppConfig,
     #[serde(default)]
     pub security: SecurityConfig,
+    #[serde(default)]
+    pub mail: MailConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,10 +67,37 @@ pub struct SecurityConfig {
     pub insecure_cookies: bool,
     /// Go `security.cookie_max_age` (default 172800 seconds).
     pub cookie_max_age: i64,
+    /// Go `security.disable_local_auth` (default false).
+    pub disable_local_auth: bool,
+    /// Go `security.signup_max_rate` pattern (default "5/1h").
+    pub signup_max_rate: String,
+    /// Go `security.login_max_rate` pattern (default "10/1m").
+    pub login_max_rate: String,
+    /// Go `security.password_reset_max_rate` (default "5/1h"), unused while
+    /// reset-password mail is deferred to Fase 6.
+    pub password_reset_max_rate: String,
     /// Decoded `cookie_key` bytes, filled by [`Config::load`]. Empty for
     /// `Config::default()` until [`Config::ensure_cookie_key`] runs.
     #[serde(skip)]
     pub cookie_key_bytes: Vec<u8>,
+}
+
+/// Go `mail` section subset used by e-mail validation.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MailConfig {
+    pub enabled: bool,
+    /// Go `mail.skip_verify_mx_record` (default false).
+    pub skip_verify_mx_record: bool,
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            skip_verify_mx_record: false,
+        }
+    }
 }
 
 impl Default for SecurityConfig {
@@ -82,6 +111,10 @@ impl Default for SecurityConfig {
             cookie_key: String::new(),
             insecure_cookies: false,
             cookie_max_age: 172800,
+            disable_local_auth: false,
+            signup_max_rate: "5/1h".to_string(),
+            login_max_rate: "10/1m".to_string(),
+            password_reset_max_rate: "5/1h".to_string(),
             cookie_key_bytes: Vec::new(),
         }
     }
@@ -95,6 +128,7 @@ impl Default for Config {
             db: DbConfig::default(),
             app: AppConfig::default(),
             security: SecurityConfig::default(),
+            mail: MailConfig::default(),
         }
     }
 }
@@ -192,14 +226,13 @@ impl Config {
     /// missing or malformed, and warn when it is shorter than 32 bytes.
     pub fn ensure_cookie_key(&mut self) {
         use base64::Engine as _;
-        let decoded = base64::engine::general_purpose::STANDARD.decode(self.security.cookie_key.trim());
+        let decoded =
+            base64::engine::general_purpose::STANDARD.decode(self.security.cookie_key.trim());
         let key = match decoded {
             Ok(k) if !k.is_empty() => k,
             Ok(_) => random_key(16),
             Err(_) => {
-                tracing::warn!(
-                    "failed to decode cookie key, generating a random one"
-                );
+                tracing::warn!("failed to decode cookie key, generating a random one");
                 random_key(16)
             }
         };
@@ -222,11 +255,7 @@ impl Config {
     /// Cookie `Path` attribute (Go `createCookie`: empty base path -> "/").
     pub fn cookie_path(&self) -> &str {
         let bp = self.base_path();
-        if bp.is_empty() {
-            "/"
-        } else {
-            bp
-        }
+        if bp.is_empty() { "/" } else { bp }
     }
 
     /// Mirrors Go helpers.PublicHostname: hostname of server.public_url,
@@ -255,6 +284,29 @@ impl Config {
             }
         }
         fallback.to_string()
+    }
+
+    /// Mirrors Go `securityConfig.parseRate` ("<limit>/<duration>").
+    /// ponytail: malformed patterns fall back to the documented defaults.
+    pub fn parse_rate(pattern: &str, default: (u32, &str)) -> (u32, std::time::Duration) {
+        let (limit_raw, window_raw) = match pattern.split_once('/') {
+            Some((a, b)) => (a.trim().to_string(), b.trim().to_string()),
+            None => (default.0.to_string(), default.1.to_string()),
+        };
+        let limit = limit_raw.parse::<u32>().unwrap_or(default.0);
+        let window_ms = crate::utils::parse_go_duration_ms(&window_raw)
+            .ok()
+            .filter(|ms| *ms > 0)
+            .unwrap_or_else(|| crate::utils::parse_go_duration_ms(default.1).unwrap_or(3_600_000));
+        (limit, std::time::Duration::from_millis(window_ms as u64))
+    }
+
+    pub fn signup_rate(&self) -> (u32, std::time::Duration) {
+        Self::parse_rate(&self.security.signup_max_rate, (5, "1h"))
+    }
+
+    pub fn login_rate(&self) -> (u32, std::time::Duration) {
+        Self::parse_rate(&self.security.login_max_rate, (10, "1m"))
     }
 
     /// Mirrors Go `serverConfig.GetPublicUrl` (trailing slash trimmed).

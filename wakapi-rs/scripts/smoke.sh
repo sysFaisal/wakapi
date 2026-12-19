@@ -82,3 +82,19 @@ req "heartbeat-bulk" -X POST -H "Authorization: Basic $KEY_B64" \
   "$BASE/api/heartbeats"
 req "summary-auth" -H "Authorization: Basic $KEY_B64" "$BASE/api/summary?interval=today"
 req "summary-no-auth" "$BASE/api/summary?interval=today"
+
+# Fase 4.2: per-IP rate limits (defaults: signup 5/1h, login 10/1m).
+rate() {
+  local path="$1" n="$2"
+  for i in $(seq 1 "$n"); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+      -H 'Content-Type: application/x-www-form-urlencoded' \
+      --data 'username=&password=' "$BASE$path")"
+    if [[ "$i" -eq "$n" ]]; then
+      echo "[rate-limit $path attempt $i] status=$code"
+      [[ "$code" == "429" ]]
+    fi
+  done
+}
+rate /signup 6
+rate /login 11

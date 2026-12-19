@@ -3,13 +3,16 @@
 
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header::CONTENT_TYPE, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use chrono::{Duration as ChronoDuration, Utc};
 
 use crate::errors::go_not_found_response;
 use crate::middlewares::authenticate::try_optional_user;
-use crate::models::{User, SUMMARY_CATEGORY, SUMMARY_EDITOR, SUMMARY_LABEL, SUMMARY_LANGUAGE, SUMMARY_MACHINE, SUMMARY_OS, SUMMARY_PROJECT};
+use crate::models::{
+    SUMMARY_CATEGORY, SUMMARY_EDITOR, SUMMARY_LABEL, SUMMARY_LANGUAGE, SUMMARY_MACHINE, SUMMARY_OS,
+    SUMMARY_PROJECT, User,
+};
 use crate::routes::api::summary::{aliased_summary, resolve_interval_go, user_tz};
 use crate::state::AppState;
 
@@ -115,8 +118,7 @@ const DESC_RANK: &str = "User's current rank in the public leaderboard.";
 const DESC_ADMIN_TOTAL_TIME: &str = "Total seconds (all users, all time).";
 const DESC_ADMIN_TOTAL_HEARTBEATS: &str =
     "Total number of tracked heartbeats (all users, all time)";
-const DESC_ADMIN_USER_HEARTBEATS: &str =
-    "Total number of tracked heartbeats by user (all time).";
+const DESC_ADMIN_USER_HEARTBEATS: &str = "Total number of tracked heartbeats by user (all time).";
 const DESC_ADMIN_USER_TIME: &str =
     "Total tracked activity in seconds (all time) (active users only).";
 const DESC_ADMIN_TOTAL_USERS: &str = "Total number of registered users.";
@@ -125,20 +127,14 @@ const DESC_JOB_QUEUE_ENQUEUED: &str = "Number of jobs currently enqueued";
 const DESC_JOB_QUEUE_TOTAL_FINISHED: &str = "Total number of processed jobs";
 const DESC_MEM_ALLOC: &str = "Total number of bytes currently allocated for heap";
 const DESC_MEM_SYS: &str = "Total number of bytes currently obtained from the OS";
-const DESC_MEM_HEAP_SYS: &str =
-    "Total number of bytes currently obtained from the OS for heap";
-const DESC_MEM_HEAP_IDLE: &str =
-    "Total number of bytes currently allocated for heap but unused";
+const DESC_MEM_HEAP_SYS: &str = "Total number of bytes currently obtained from the OS for heap";
+const DESC_MEM_HEAP_IDLE: &str = "Total number of bytes currently allocated for heap but unused";
 const DESC_MEM_HEAP_RELEASED: &str =
     "Total number of idling heap memory in bytes released back to the OD";
-const DESC_MEM_HEAP_INUSE: &str =
-    "Total number of bytes currently allocated and used for heap";
-const DESC_MEM_STACK_SYS: &str =
-    "Total number of bytes currently obtained from the OS for stack";
-const DESC_MEM_STACK_INUSE: &str =
-    "Total number of bytes currently allocated and used for stack";
-const DESC_PAUSED_TOTAL: &str =
-    "Total cumulative nanoseconds stop-the-world pause time due to GC";
+const DESC_MEM_HEAP_INUSE: &str = "Total number of bytes currently allocated and used for heap";
+const DESC_MEM_STACK_SYS: &str = "Total number of bytes currently obtained from the OS for stack";
+const DESC_MEM_STACK_INUSE: &str = "Total number of bytes currently allocated and used for stack";
+const DESC_PAUSED_TOTAL: &str = "Total cumulative nanoseconds stop-the-world pause time due to GC";
 const DESC_NUM_GC_TOTAL: &str = "Total cumulative number of GC cycles";
 const DESC_GOROUTINES: &str = "Total number of currently running goroutines";
 const DESC_DATABASE_SIZE: &str = "Total database size in bytes";
@@ -155,7 +151,11 @@ const QUEUE_NAMES: &[&str] = &[
 ];
 
 fn err500() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, "500 internal server error").into_response()
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "500 internal server error",
+    )
+        .into_response()
 }
 
 async fn user_metrics(state: &AppState, user: &User) -> Result<Vec<Metric>, String> {
@@ -232,7 +232,11 @@ async fn user_metrics(state: &AppState, user: &User) -> Result<Vec<Metric>, Stri
         (SUMMARY_PROJECT, "project_seconds_total", DESC_PROJECTS),
         (SUMMARY_LANGUAGE, "language_seconds_total", DESC_LANGUAGES),
         (SUMMARY_EDITOR, "editor_seconds_total", DESC_EDITORS),
-        (SUMMARY_OS, "operating_system_seconds_total", DESC_OPERATING_SYSTEMS),
+        (
+            SUMMARY_OS,
+            "operating_system_seconds_total",
+            DESC_OPERATING_SYSTEMS,
+        ),
         (SUMMARY_MACHINE, "machine_seconds_total", DESC_MACHINES),
         (SUMMARY_LABEL, "label_seconds_total", DESC_LABELS),
         (SUMMARY_CATEGORY, "category_seconds_total", DESC_CATEGORIES),
@@ -248,11 +252,7 @@ async fn user_metrics(state: &AppState, user: &User) -> Result<Vec<Metric>, Stri
         }
     }
 
-    metrics.push(Metric::gauge(
-        &format!("{}_rank", PREFIX),
-        DESC_RANK,
-        rank,
-    ));
+    metrics.push(Metric::gauge(&format!("{}_rank", PREFIX), DESC_RANK, rank));
 
     // Runtime metrics: ponytail — Go runtime values (goroutines/mem/GC) are
     // process-specific; emit 0 until a Rust runtime source is wired.

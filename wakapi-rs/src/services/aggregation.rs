@@ -71,12 +71,8 @@ impl AggregationService {
     /// Mirrors Go AggregateSummaries(..., DurationsRegenerationIncremental) for all users.
     pub async fn aggregate_summaries(&self) -> Result<(), AppError> {
         let last_summaries = self.summaries.repo().get_last_by_user().await?;
-        let first_heartbeats: HashMap<String, i64> = self
-            .heartbeats
-            .get_first_all()
-            .await?
-            .into_iter()
-            .collect();
+        let first_heartbeats: HashMap<String, i64> =
+            self.heartbeats.get_first_all().await?.into_iter().collect();
         let users = self.users.get_all().await?;
 
         for user in users {

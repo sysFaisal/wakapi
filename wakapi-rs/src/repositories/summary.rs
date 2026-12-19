@@ -4,8 +4,8 @@ use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
 
 use crate::errors::AppError;
 use crate::models::{
-    SummaryData, SummaryItem, SUMMARY_BRANCH, SUMMARY_CATEGORY, SUMMARY_EDITOR, SUMMARY_ENTITY,
-    SUMMARY_LANGUAGE, SUMMARY_MACHINE, SUMMARY_OS, SUMMARY_PROJECT,
+    SUMMARY_BRANCH, SUMMARY_CATEGORY, SUMMARY_EDITOR, SUMMARY_ENTITY, SUMMARY_LANGUAGE,
+    SUMMARY_MACHINE, SUMMARY_OS, SUMMARY_PROJECT, SummaryData, SummaryItem,
 };
 
 #[derive(FromRow)]
@@ -165,10 +165,11 @@ impl SummaryRepository {
     }
 
     pub async fn get_last_by_single_user(&self, user_id: &str) -> Result<Option<i64>, AppError> {
-        let t: Option<i64> = sqlx::query_scalar("SELECT MAX(to_time) FROM summaries WHERE user_id = ?")
-            .bind(user_id)
-            .fetch_one(&self.pool)
-            .await?;
+        let t: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(to_time) FROM summaries WHERE user_id = ?")
+                .bind(user_id)
+                .fetch_one(&self.pool)
+                .await?;
         Ok(t)
     }
 

@@ -10,8 +10,8 @@ pub mod metrics;
 pub mod root;
 pub mod summary;
 
-use axum::routing::{get, post};
 use axum::Router;
+use axum::routing::{get, post};
 
 use crate::state::AppState;
 
@@ -63,8 +63,14 @@ pub fn router() -> Router<AppState> {
             "/v1/users/{user}/stats/{range}",
             get(compat_wakatime::get_stats),
         )
-        .route("/v1/users/{user}/stats", get(compat_wakatime::get_stats_norange))
-        .route("/users/{user}/statusbar/{range}", get(compat_wakatime::get_statusbar))
+        .route(
+            "/v1/users/{user}/stats",
+            get(compat_wakatime::get_stats_norange),
+        )
+        .route(
+            "/users/{user}/statusbar/{range}",
+            get(compat_wakatime::get_statusbar),
+        )
         .route(
             "/v1/users/{user}/statusbar/{range}",
             get(compat_wakatime::get_statusbar),
@@ -94,9 +100,15 @@ pub fn router() -> Router<AppState> {
             "/compat/wakatime/v1/users/{user}/user_agents",
             get(compat_extra::get_user_agents),
         )
-        .route("/compat/wakatime/v1/leaders", get(compat_extra::get_leaders))
+        .route(
+            "/compat/wakatime/v1/leaders",
+            get(compat_extra::get_leaders),
+        )
         // Fase 3.5: activity chart + metrics
-        .route("/activity/chart/{userWithExt}", get(activity::get_activity_chart))
+        .route(
+            "/activity/chart/{userWithExt}",
+            get(activity::get_activity_chart),
+        )
         .route("/metrics", get(metrics::get_metrics))
         .route("/metrics/", get(metrics::get_metrics))
 }

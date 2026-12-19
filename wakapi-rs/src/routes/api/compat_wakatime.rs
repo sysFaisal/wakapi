@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use chrono::{DateTime, Duration, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
 
 use crate::errors::AppError;
@@ -15,8 +15,8 @@ use crate::models::compat_wakatime as vm;
 use crate::models::{Filters, User};
 use crate::routes::api::badge::check_filter_permissions;
 use crate::routes::api::summary::{
-    aliased_summary, interval_human_readable, parse_datetime,
-    resolve_interval_go, resolve_maximum_range_alias, split_range_by_days_ms, user_tz,
+    aliased_summary, interval_human_readable, parse_datetime, resolve_interval_go,
+    resolve_maximum_range_alias, split_range_by_days_ms, user_tz,
 };
 use crate::state::AppState;
 use crate::utils::UserTz;
@@ -48,9 +48,8 @@ async fn effective_user(
 
 fn parse_summary_filters(params: &HashMap<String, String>) -> Filters {
     let mut f = Filters::default();
-    let get = |name: &str| -> Option<String> {
-        params.get(name).filter(|s| !s.is_empty()).cloned()
-    };
+    let get =
+        |name: &str| -> Option<String> { params.get(name).filter(|s| !s.is_empty()).cloned() };
     if let Some(v) = get("project") {
         f.project.push(v);
     }
@@ -147,12 +146,7 @@ pub async fn get_summaries(
     let (start_dt, end_dt) = if !range_param.is_empty() {
         match resolve_interval_go(&range_param, &tz, start_of_week) {
             Some(v) => v,
-            None => {
-                return text_response(
-                    StatusCode::BAD_REQUEST,
-                    "invalid 'range' parameter",
-                )
-            }
+            None => return text_response(StatusCode::BAD_REQUEST, "invalid 'range' parameter"),
         }
     } else if !start_param.is_empty()
         && start_param == end_param
@@ -167,17 +161,14 @@ pub async fn get_summaries(
                 return text_response(
                     StatusCode::BAD_REQUEST,
                     "missing required 'start' parameter",
-                )
+                );
             }
         };
         let end_s = end_param.replacen(' ', "+", 1);
         let end = match parse_datetime(&end_s, &tz) {
             Some(v) => v,
             None => {
-                return text_response(
-                    StatusCode::BAD_REQUEST,
-                    "missing required 'end' parameter",
-                )
+                return text_response(StatusCode::BAD_REQUEST, "missing required 'end' parameter");
             }
         };
         (start, end)
@@ -193,11 +184,8 @@ pub async fn get_summaries(
     }
 
     let filters = parse_summary_filters(&params);
-    let intervals = split_range_by_days_ms(
-        start_dt.timestamp_millis(),
-        end_dt.timestamp_millis(),
-        &tz,
-    );
+    let intervals =
+        split_range_by_days_ms(start_dt.timestamp_millis(), end_dt.timestamp_millis(), &tz);
 
     let mut summaries = Vec::with_capacity(intervals.len());
     for (i_from, i_to) in &intervals {
@@ -254,12 +242,10 @@ pub async fn get_stats(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let authorized = try_optional_user(&state, &headers)
-        .await
-        .or_else(|| {
-            // query api_key fallback (Go api-key query modality)
-            None
-        });
+    let authorized = try_optional_user(&state, &headers).await.or_else(|| {
+        // query api_key fallback (Go api-key query modality)
+        None
+    });
     let authorized = match authorized {
         Some(u) => Some(u),
         None => {
@@ -267,14 +253,10 @@ pub async fn get_stats(
             // uri from extractor
             let query_key = uri
                 .query()
-                .and_then(|q| {
-                    q.split('&').find_map(|pair| pair.strip_prefix("api_key="))
-                })
+                .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("api_key=")))
                 .map(|v| v.replace("%20", " ").replace("%2B", "+"));
             match query_key {
-                Some(k) if !k.is_empty() => {
-                    state.users.get_user_by_key(&k, false).await.ok()
-                }
+                Some(k) if !k.is_empty() => state.users.get_user_by_key(&k, false).await.ok(),
                 _ => None,
             }
         }
@@ -301,14 +283,11 @@ pub async fn get_stats(
     }
 
     let tz = user_tz(&requested_user);
-    let (range_from, range_to) = match resolve_interval_go(
-        &range_param,
-        &tz,
-        requested_user.start_of_week_day(),
-    ) {
-        Some(v) => v,
-        None => return text_response(StatusCode::BAD_REQUEST, "invalid range"),
-    };
+    let (range_from, range_to) =
+        match resolve_interval_go(&range_param, &tz, requested_user.start_of_week_day()) {
+            Some(v) => v,
+            None => return text_response(StatusCode::BAD_REQUEST, "invalid range"),
+        };
 
     let is_same = authorized
         .as_ref()
@@ -318,10 +297,7 @@ pub async fn get_stats(
     // Go: minStart = rangeTo.AddDate(0, 0, -ShareDataMaxDays)
     let min_start_ms = range_to.timestamp_millis() - share_days * 86_400_000;
     if !is_same && share_days >= 0 && range_from.timestamp_millis() < min_start_ms {
-        return text_response(
-            StatusCode::FORBIDDEN,
-            "requested time range too broad",
-        );
+        return text_response(StatusCode::FORBIDDEN, "requested time range too broad");
     }
 
     let filters = parse_summary_filters(&params);
@@ -416,14 +392,11 @@ pub async fn get_statusbar(
         range_param
     };
     let tz = user_tz(&user);
-    let (range_from, range_to) = match resolve_interval_go(
-        &range_param,
-        &tz,
-        user.start_of_week_day(),
-    ) {
-        Some(v) => v,
-        None => return text_response(StatusCode::BAD_REQUEST, "invalid range"),
-    };
+    let (range_from, range_to) =
+        match resolve_interval_go(&range_param, &tz, user.start_of_week_day()) {
+            Some(v) => v,
+            None => return text_response(StatusCode::BAD_REQUEST, "invalid range"),
+        };
 
     let empty = Filters::default();
     let summary = match aliased_summary(

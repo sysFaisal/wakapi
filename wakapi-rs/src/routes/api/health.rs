@@ -1,8 +1,8 @@
+use axum::Json;
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Serialize;
 
 use crate::state::AppState;
@@ -14,11 +14,7 @@ struct HealthResponse {
 }
 
 pub async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let db_status = if sqlx::query("SELECT 1")
-        .execute(&state.pool)
-        .await
-        .is_ok()
-    {
+    let db_status = if sqlx::query("SELECT 1").execute(&state.pool).await.is_ok() {
         1
     } else {
         0
@@ -31,7 +27,14 @@ pub async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response 
         .unwrap_or(false);
 
     if wants_json {
-        return (StatusCode::OK, Json(HealthResponse { app: 1, db: db_status })).into_response();
+        return (
+            StatusCode::OK,
+            Json(HealthResponse {
+                app: 1,
+                db: db_status,
+            }),
+        )
+            .into_response();
     }
 
     (

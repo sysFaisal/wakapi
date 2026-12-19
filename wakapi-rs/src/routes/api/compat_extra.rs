@@ -3,16 +3,16 @@
 
 use std::collections::HashMap;
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use chrono::{DateTime, Duration, NaiveDateTime, NaiveTime, Utc};
 
 use crate::errors::AppError;
 use crate::middlewares::authenticate::{check_effective_user, try_optional_user};
 use crate::models::compat_wakatime as vm;
-use crate::models::{LeaderboardItemRanked, User, SUMMARY_LANGUAGE, SUMMARY_PROJECT};
+use crate::models::{LeaderboardItemRanked, SUMMARY_LANGUAGE, SUMMARY_PROJECT, User};
 use crate::routes::api::badge::fmt_wakatime_duration_secs;
 use crate::routes::api::summary::{
     canonical_interval_key_strict, fmt_time_ms, interval_human_readable, parse_datetime,
@@ -36,10 +36,7 @@ async fn effective_user(
 }
 
 fn err500_something_wrong() -> Response {
-    text_response(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "something went wrong",
-    )
+    text_response(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
 }
 
 fn err_internal() -> Response {
@@ -84,7 +81,8 @@ async fn load_user_project_stats(
     let mut max_counts: Vec<i64> = Vec::new();
     for (project, first, last, count, top_language) in rows {
         // Go GetAliasOrDefault: resolves alias by wildmatch on canonical key.
-        let canonical = crate::utils::canonical_name(&project, SUMMARY_PROJECT as i64, canonical_map);
+        let canonical =
+            crate::utils::canonical_name(&project, SUMMARY_PROJECT as i64, canonical_map);
         let mut alias_key = canonical.clone();
         for a in &aliases {
             if crate::utils::wildmatch(&a.value, &canonical) {
@@ -154,11 +152,7 @@ async fn load_projects(
             id: p.project.clone(),
             name: p.project.clone(),
             last_heartbeat_at: vm::fmt_time_local(p.last_ms),
-            human_readable_last_heartbeat_at: vm::format_go_datetime_human(
-                p.last_ms,
-                &tz,
-                true,
-            ),
+            human_readable_last_heartbeat_at: vm::format_go_datetime_human(p.last_ms, &tz, true),
             urlencoded_name: vm::url_query_escape(&p.project),
             created_at: vm::fmt_time_local(p.first_ms),
         });
@@ -229,10 +223,8 @@ pub async fn get_heartbeats(
     // Go: BeginOfDay(date.In(tz)) .. EndOfDay(date.In(tz)); repo uses [from, to).
     let date_naive = date.date_naive();
     let range_from = tz.midnight(date_naive);
-    let range_to_naive = NaiveDateTime::new(
-        date_naive,
-        NaiveTime::from_hms_opt(23, 59, 59).unwrap(),
-    );
+    let range_to_naive =
+        NaiveDateTime::new(date_naive, NaiveTime::from_hms_opt(23, 59, 59).unwrap());
     let range_to = tz
         .from_local(range_to_naive)
         .map(|d| d + Duration::milliseconds(999))
@@ -240,7 +232,12 @@ pub async fn get_heartbeats(
     let from_ms = range_from.timestamp_millis();
     let to_ms = range_to.timestamp_millis();
 
-    let mut heartbeats = match state.heartbeats.repo().find_all_in_range(&user.id, from_ms, to_ms).await {
+    let mut heartbeats = match state
+        .heartbeats
+        .repo()
+        .find_all_in_range(&user.id, from_ms, to_ms)
+        .await
+    {
         Ok(h) => h,
         Err(_) => return err_internal(),
     };
@@ -265,10 +262,8 @@ pub async fn get_heartbeats(
         Err(_) => return err_internal(),
     }
 
-    let data: Vec<vm::HeartbeatEntryView> = heartbeats
-        .iter()
-        .map(vm::heartbeat_entry_from)
-        .collect();
+    let data: Vec<vm::HeartbeatEntryView> =
+        heartbeats.iter().map(vm::heartbeat_entry_from).collect();
     // Go formats rangeFrom/rangeTo in UTC with time.RFC3339 ("Z" suffix).
     let start = range_from
         .with_timezone(&Utc)
@@ -322,18 +317,20 @@ pub async fn get_user_agents(
     }
     let data: Vec<vm::UserAgentEntryView> = rows
         .iter()
-        .map(|(ua, os, editor, ai_model, first_ms, last_ms)| vm::UserAgentEntryView {
-            id: vm::uuid_from_seed(ua),
-            editor: editor.clone().unwrap_or_default(),
-            ai_model: ai_model.clone().unwrap_or_default(),
-            os: os.clone().unwrap_or_default(),
-            value: ua.clone(),
-            version: String::new(),
-            is_browser_extension: false,
-            is_desktop_app: false,
-            first_seen: fmt_time_ms(*first_ms, &UserTz::Local),
-            last_seen: fmt_time_ms(*last_ms, &UserTz::Local),
-        })
+        .map(
+            |(ua, os, editor, ai_model, first_ms, last_ms)| vm::UserAgentEntryView {
+                id: vm::uuid_from_seed(ua),
+                editor: editor.clone().unwrap_or_default(),
+                ai_model: ai_model.clone().unwrap_or_default(),
+                os: os.clone().unwrap_or_default(),
+                value: ua.clone(),
+                version: String::new(),
+                is_browser_extension: false,
+                is_desktop_app: false,
+                first_seen: fmt_time_ms(*first_ms, &UserTz::Local),
+                last_seen: fmt_time_ms(*last_ms, &UserTz::Local),
+            },
+        )
         .collect();
     Json(serde_json::json!({ "data": data, "total_pages": 1 })).into_response()
 }
@@ -363,10 +360,7 @@ fn parse_page_params(params: &HashMap<String, String>, def_page: i64, def_size: 
     (page, size)
 }
 
-fn top_keys_totals_by_user(
-    items: &[LeaderboardItemRanked],
-    user_id: &str,
-) -> Vec<(String, i64)> {
+fn top_keys_totals_by_user(items: &[LeaderboardItemRanked], user_id: &str) -> Vec<(String, i64)> {
     // Go TopKeysTotalsByUser(SummaryLanguage, userId): group key lowercased,
     // sum totals, sort desc.
     let mut map: HashMap<String, (String, i64)> = HashMap::new();
@@ -455,7 +449,11 @@ pub async fn get_leaders(
 
     // primary leaderboard
     let mut primary: Vec<LeaderboardItemRanked> = if language_param.is_empty() {
-        match state.leaderboards.get_all_aggregated(&intervals, None, limit, skip).await {
+        match state
+            .leaderboards
+            .get_all_aggregated(&intervals, None, limit, skip)
+            .await
+        {
             Ok(v) => v,
             Err(_) => return err500_something_wrong(),
         }
@@ -533,12 +531,9 @@ pub async fn get_leaders(
             (fixed, fixed)
         }
     };
-    let num_days = split_range_by_days_ms(
-        from_dt.timestamp_millis(),
-        to_dt.timestamp_millis(),
-        &utc,
-    )
-    .len() as i64;
+    let num_days =
+        split_range_by_days_ms(from_dt.timestamp_millis(), to_dt.timestamp_millis(), &utc).len()
+            as i64;
     let num_days = if num_days == 0 { 1 } else { num_days };
 
     let total_users = state.leaderboards.count_users(true).await.unwrap_or(0);
@@ -559,13 +554,18 @@ pub async fn get_leaders(
     let self_views = resolve_user_views(&state, &ids, false).await;
 
     let current_user = principle.as_ref().and_then(|actor| {
-        primary.iter().find(|i| i.user_id == actor.id).and_then(|found| {
-            self_views.get(&actor.id).map(|uv| vm::LeadersCurrentUserView {
-                rank: found.rank,
-                page: 1,
-                user: uv.clone_view(),
+        primary
+            .iter()
+            .find(|i| i.user_id == actor.id)
+            .and_then(|found| {
+                self_views
+                    .get(&actor.id)
+                    .map(|uv| vm::LeadersCurrentUserView {
+                        rank: found.rank,
+                        page: 1,
+                        user: uv.clone_view(),
+                    })
             })
-        })
     });
 
     let mut data = Vec::with_capacity(primary.len());

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header::CACHE_CONTROL, header::CONTENT_TYPE, StatusCode};
+use axum::http::{StatusCode, header::CACHE_CONTROL, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 
 use crate::errors::AppError;
@@ -97,7 +97,7 @@ pub async fn badge_svg(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "500 internal server error".to_string(),
             )
-                .into_response()
+                .into_response();
         }
         Err(e) => return e.into_response(),
     };
@@ -140,7 +140,7 @@ pub async fn badge_shields(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "500 internal server error".to_string(),
             )
-                .into_response()
+                .into_response();
         }
         Err(e) => return e.into_response(),
     };

@@ -56,8 +56,7 @@ impl LeaderboardRepository {
              ) \
              WHERE (? <= 0 OR \"rank\" <= ?) AND \"rank\" > ? \
              ORDER BY \"rank\" ASC, total DESC, user_id ASC",
-            placeholders,
-            by_clause
+            placeholders, by_clause
         ));
         let mut q = sqlx::query_as::<_, LeaderboardItemRanked>(sql);
         for iv in intervals {
@@ -66,7 +65,10 @@ impl LeaderboardRepository {
         if by.is_some() {
             q = q.bind(by.unwrap_or(0));
         }
-        q = q.bind(limit).bind(if limit > 0 { skip + limit } else { 0 }).bind(skip);
+        q = q
+            .bind(limit)
+            .bind(if limit > 0 { skip + limit } else { 0 })
+            .bind(skip);
         let rows = q.fetch_all(&self.pool).await?;
         Ok(rows)
     }
@@ -91,8 +93,7 @@ impl LeaderboardRepository {
              ) \
              WHERE user_id = ? \
              ORDER BY \"rank\" ASC, total DESC",
-            placeholders,
-            by_clause
+            placeholders, by_clause
         ));
         let mut q = sqlx::query_as::<_, LeaderboardItemRanked>(sql);
         for iv in intervals {

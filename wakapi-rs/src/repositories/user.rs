@@ -65,6 +65,141 @@ impl UserRepository {
         Ok(())
     }
 
+    pub async fn find_by_email(&self, email: &str) -> Result<Option<User>, AppError> {
+        if email.is_empty() {
+            return Ok(None);
+        }
+        let user = sqlx::query_as::<_, User>(
+            "SELECT id, api_key, email, password, location, start_of_week, created_at, \
+             last_logged_in_at, share_data_max_days, share_editors, share_languages, \
+             share_projects, share_oss, share_machines, share_labels, share_activity_chart, \
+             is_admin, has_data, wakatime_api_key, wakatime_api_url, wakatime_access_token, \
+             wakatime_refresh_token, reset_token, unsubscribe_token, reports_weekly, \
+             public_leaderboard, subscribed_until, subscription_renewal, stripe_customer_id, \
+             invited_by, exclude_unknown_projects, heartbeats_timeout_sec, readme_stats_base_url, \
+             auth_type, sub, webauthn_id \
+             FROM users WHERE email = ? LIMIT 1",
+        )
+        .bind(email)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(user)
+    }
+
+    /// Mirrors Go `UserRepository.InsertOrGet`: return the existing row when
+    /// the id is taken, else insert (GORM column defaults included).
+    pub async fn insert_or_get(
+        &self,
+        user: &User,
+        password: &str,
+    ) -> Result<(User, bool), AppError> {
+        if let Some(existing) = self.find_by_id(&user.id).await? {
+            return Ok((existing, false));
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let email = user.email.clone().filter(|e| !e.is_empty());
+        let start_of_week = match user.start_of_week {
+            Some(v) if v != 0 => v,
+            _ => 1,
+        };
+        let heartbeat_timeout = match user.heartbeats_timeout_sec {
+            Some(v) if v != 0 => v,
+            _ => 600,
+        };
+        let auth_type = user
+            .auth_type
+            .clone()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "local".to_string());
+        let result = sqlx::query(
+            "INSERT INTO users (id, api_key, email, password, location, start_of_week, \
+             created_at, last_logged_in_at, has_data, is_admin, invited_by, auth_type, sub, \
+             webauthn_id, heartbeats_timeout_sec) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&user.id)
+        .bind(&user.api_key)
+        .bind(email)
+        .bind(password)
+        .bind(user.location.clone().unwrap_or_default())
+        .bind(start_of_week)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(user.has_data)
+        .bind(user.is_admin.unwrap_or(false))
+        .bind(user.invited_by.clone().unwrap_or_default())
+        .bind(auth_type)
+        .bind(user.sub.clone().filter(|v| !v.is_empty()))
+        .bind(user.webauthn_id.clone().unwrap_or_default())
+        .bind(heartbeat_timeout)
+        .execute(&self.pool)
+        .await?;
+        let _ = result;
+        let inserted = self
+            .find_by_id(&user.id)
+            .await?
+            .ok_or_else(|| AppError::Internal("inserted user missing".to_string()))?;
+        Ok((inserted, true))
+    }
+
+    /// Mirrors Go `UserRepository.Update` (all mutable columns; e-mail and
+    /// `sub` become NULL when empty so unique indexes allow several users).
+    pub async fn update_all(&self, user: &User) -> Result<(), AppError> {
+        let o = |v: &Option<String>| v.clone().unwrap_or_default();
+        let b = |v: Option<bool>| v.unwrap_or(false);
+        let email = user.email.clone().filter(|e| !e.is_empty());
+        let sub = user.sub.clone().filter(|e| !e.is_empty());
+        sqlx::query(
+            "UPDATE users SET api_key = ?, password = ?, email = ?, last_logged_in_at = ?, \
+             share_data_max_days = ?, share_editors = ?, share_languages = ?, share_oss = ?, \
+             share_projects = ?, share_machines = ?, share_labels = ?, share_activity_chart = ?, \
+             wakatime_api_key = ?, wakatime_api_url = ?, wakatime_access_token = ?, \
+             wakatime_refresh_token = ?, has_data = ?, reset_token = ?, unsubscribe_token = ?, \
+             location = ?, start_of_week = ?, reports_weekly = ?, public_leaderboard = ?, \
+             subscribed_until = ?, subscription_renewal = ?, stripe_customer_id = ?, \
+             invited_by = ?, exclude_unknown_projects = ?, heartbeats_timeout_sec = ?, \
+             readme_stats_base_url = ?, auth_type = ?, sub = ?, webauthn_id = ? \
+             WHERE id = ?",
+        )
+        .bind(o(&user.api_key))
+        .bind(o(&user.password))
+        .bind(email)
+        .bind(user.last_logged_in_at)
+        .bind(user.share_data_max_days.unwrap_or(0))
+        .bind(b(user.share_editors))
+        .bind(b(user.share_languages))
+        .bind(b(user.share_oss))
+        .bind(b(user.share_projects))
+        .bind(b(user.share_machines))
+        .bind(b(user.share_labels))
+        .bind(b(user.share_activity_chart))
+        .bind(o(&user.wakatime_api_key))
+        .bind(o(&user.wakatime_api_url))
+        .bind(o(&user.wakatime_access_token))
+        .bind(o(&user.wakatime_refresh_token))
+        .bind(user.has_data)
+        .bind(o(&user.reset_token))
+        .bind(o(&user.unsubscribe_token))
+        .bind(o(&user.location))
+        .bind(user.start_of_week.unwrap_or(1))
+        .bind(b(user.reports_weekly))
+        .bind(b(user.public_leaderboard))
+        .bind(user.subscribed_until)
+        .bind(user.subscription_renewal)
+        .bind(o(&user.stripe_customer_id))
+        .bind(o(&user.invited_by))
+        .bind(b(user.exclude_unknown_projects))
+        .bind(user.heartbeats_timeout_sec.unwrap_or(600))
+        .bind(o(&user.readme_stats_base_url))
+        .bind(o(&user.auth_type))
+        .bind(sub)
+        .bind(o(&user.webauthn_id))
+        .bind(&user.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn find_by_id(&self, id: &str) -> Result<Option<User>, AppError> {
         let user = sqlx::query_as::<_, User>(
             "SELECT id, api_key, email, password, location, start_of_week, created_at, \
@@ -93,10 +228,7 @@ impl UserRepository {
 
     /// Mirrors Go UserRepository.GetByLastActiveAfter (users whose latest
     /// heartbeat time is >= min_ms). Go loads the full user rows via GetByIds.
-    pub async fn get_by_last_active_after(
-        &self,
-        min_ms: i64,
-    ) -> Result<Vec<User>, AppError> {
+    pub async fn get_by_last_active_after(&self, min_ms: i64) -> Result<Vec<User>, AppError> {
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT user_id FROM (\
                  SELECT user_id, MAX(time) AS mt FROM heartbeats GROUP BY user_id \

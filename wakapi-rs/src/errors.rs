@@ -19,8 +19,14 @@ pub fn go_not_found_response() -> Response {
     (
         StatusCode::NOT_FOUND,
         [
-            (axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-            (axum::http::header::HeaderName::from_static("x-content-type-options"), "nosniff"),
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-content-type-options"),
+                "nosniff",
+            ),
         ],
         "404 page not found\n",
     )

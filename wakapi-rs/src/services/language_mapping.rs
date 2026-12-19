@@ -26,7 +26,10 @@ impl LanguageMappingService {
 
     /// Mirrors Go LanguageMappingService.ResolveByUser: server custom_languages
     /// overridden by the user's own mappings (extension -> language).
-    pub async fn resolve_by_user(&self, user_id: &str) -> Result<HashMap<String, String>, AppError> {
+    pub async fn resolve_by_user(
+        &self,
+        user_id: &str,
+    ) -> Result<HashMap<String, String>, AppError> {
         let mut mappings = self.custom_languages.clone();
         for m in self.repo.get_by_user(user_id).await? {
             mappings.insert(

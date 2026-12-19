@@ -1,6 +1,6 @@
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{header::CONTENT_TYPE, StatusCode};
+use axum::http::{StatusCode, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 
 use crate::models::Diagnostics;
@@ -9,8 +9,7 @@ use crate::state::AppState;
 pub async fn post(State(state): State<AppState>, body: Bytes) -> Response {
     // Go json.Decoder.Decode reads the first JSON value only and tolerates a
     // JSON null (leaving the zero struct); mirror both traits.
-    let mut stream =
-        serde_json::Deserializer::from_slice(&body).into_iter::<serde_json::Value>();
+    let mut stream = serde_json::Deserializer::from_slice(&body).into_iter::<serde_json::Value>();
     let value = match stream.next() {
         Some(Ok(v)) => v,
         _ => return (StatusCode::BAD_REQUEST, "400 bad request").into_response(),

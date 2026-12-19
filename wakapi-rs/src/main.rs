@@ -1,6 +1,6 @@
 use axum::Router;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 use wakapi_rs::config::Config;
 use wakapi_rs::routes::api;
@@ -103,7 +103,10 @@ async fn main() {
     // `with_state`, so `WebUser`/`AuthUser` see the `Principal` extension.
     let app = Router::new()
         .nest("/api", api::router())
-        .route("/api/", axum::routing::get(wakapi_rs::routes::api::root::get))
+        .route(
+            "/api/",
+            axum::routing::get(wakapi_rs::routes::api::root::get),
+        )
         .merge(wakapi_rs::routes::web::router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -119,5 +122,10 @@ async fn main() {
     tracing::info!("listening on http://{}", addr);
 
     // TODO Phase 0+: IPv6, unix sockets, TLS.
-    axum::serve(listener, app).await.expect("server error");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .expect("server error");
 }

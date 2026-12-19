@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[2]  # repo root (parent of wakapi-rs)
 RS = ROOT / "wakapi-rs"
@@ -93,6 +94,11 @@ def generate_go_config(db_path):
         ("security", "expose_metrics"): "true" if os.environ.get("PARITY_EXPOSE_METRICS") == "1" else "false",
         # Fase 4.1: identical derived session/auth keys on both sides.
         ("security", "cookie_key"): f"'{COOKIE_KEY_B64}'",
+        # Fase 4.2: rate limits are exercised by the dedicated smoke check;
+        # the parity flow intentionally exceeds 5/hour otherwise.
+        ("security", "signup_max_rate"): "'100/1h'",
+        ("security", "login_max_rate"): "'100/1m'",
+        ("mail", "skip_verify_mx_record"): "true",
     }
     for ln in lines:
         m = re.match(r"^([A-Za-z_][\w]*):", ln)
@@ -137,6 +143,13 @@ security:
   cookie_key: '{COOKIE_KEY_B64}'
   insecure_cookies: true
   cookie_max_age: 172800
+  # Fase 4.2: keep parity flows below these limits (rate limit has a dedicated
+  # smoke check).
+  signup_max_rate: '100/1h'
+  login_max_rate: '100/1m'
+mail:
+  enabled: false
+  skip_verify_mx_record: true
 """
 
 
@@ -226,6 +239,18 @@ def seed_db(template_db):
         )
 
     hb_counter = {"user3": 0, "user4": 0, "user5": 0}
+
+    # ---- Fase 4.2 invite codes (key_string_values, Go KeyInviteCode="invite") ----
+    now_rfc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    expired_rfc = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat().replace("+00:00", "Z")
+    db.execute(
+        "INSERT INTO key_string_values (key, value) VALUES (?, ?)",
+        ("invite_invite_valid", f"user1,{now_rfc}"),
+    )
+    db.execute(
+        "INSERT INTO key_string_values (key, value) VALUES (?, ?)",
+        ("invite_invite_expired", f"user1,{expired_rfc}"),
+    )
 
     def add_hb(uid, ts, project, entity=None):
         n = hb_counter[uid]
@@ -640,6 +665,65 @@ def build_cases():
         # invalid cookie must fall through to the API-key modality on both sides
         ("30-api-cookie-fallback-key", "GET", "/api/summary?interval=today", None,
          {**ck("garbage"), **auth}, "json-drift"),
+    ]
+
+    # ---- Fase 4.2: setup / signup / login / logout ----
+    # Bodies are form-encoded. The `auth` comparator checks status, redirect
+    # target and Set-Cookie name/attributes; HTML bodies are Fase 5.
+    def form(data):
+        return {"Content-Type": "application/x-www-form-urlencoded"}, urlencode(data).encode()
+
+    def signup_form(username="signupuser", email="signup@example.com", password="secret123",
+                    repeat="secret123", invite="", captcha_id="", captcha=""):
+        data = {
+            "username": username, "email": email, "password": password,
+            "password_repeat": repeat, "location": "",
+        }
+        if invite:
+            data["invite_code"] = invite
+        if captcha_id or captcha:
+            data["captcha_id"] = captcha_id
+            data["captcha"] = captcha
+        return form(data)
+
+    fh, signup_body = signup_form()
+    bad_name_h, bad_name_body = signup_form(username="bad name")
+    mismatch_h, mismatch_body = signup_form(repeat="different1")
+    expired_h, expired_body = signup_form(username="expireduser",
+                                          email="expired@example.com",
+                                          invite="invite_expired")
+    invited_h, invited_body = signup_form(username="inviteduser",
+                                          email="invited@example.com",
+                                          invite="invite_valid")
+    login_h, login_body = form({"username": "user3", "password": "password123"})
+    login_wrong_h, login_wrong_body = form({"username": "user3", "password": "nope"})
+    login_missing_h, login_missing_body = form({"username": "user3", "password": ""})
+    login_nouser_h, login_nouser_body = form({"username": "nobody", "password": "nope"})
+    login_email_h, login_email_body = form({"username": "user3@example.com",
+                                            "password": "password123"})
+    login_signup_h, login_signup_body = form({"username": "signupuser",
+                                              "password": "secret123"})
+
+    cases += [
+        ("40-setup-no-auth", "GET", "/setup", None, {}, "auth"),
+        ("40-setup-cookie", "GET", "/setup", None, ck(cookie_rs), "auth"),
+        ("41-signup-missing", "POST", "/signup", b"", form({})[0], "auth"),
+        ("42-signup-bad-username", "POST", "/signup", bad_name_body, bad_name_h, "auth"),
+        ("43-signup-password-mismatch", "POST", "/signup", mismatch_body, mismatch_h, "auth"),
+        ("44-signup-success", "POST", "/signup", signup_body, fh, "auth"),
+        ("45-signup-duplicate", "POST", "/signup", signup_body, fh, "auth"),
+        ("46-signup-invite-expired", "POST", "/signup", expired_body, expired_h, "auth"),
+        ("47-signup-invite-valid", "POST", "/signup", invited_body, invited_h, "auth"),
+        ("48-login-missing", "POST", "/login", login_missing_body, login_missing_h, "auth"),
+        ("49-login-unknown-user", "POST", "/login", login_nouser_body, login_nouser_h, "auth"),
+        ("50-login-wrong-password", "POST", "/login", login_wrong_body, login_wrong_h, "auth"),
+        ("51-login-success", "POST", "/login", login_body, login_h, "auth"),
+        ("52-login-by-email", "POST", "/login", login_email_body, login_email_h, "auth"),
+        ("53-login-signup-user", "POST", "/login", login_signup_body, login_signup_h, "auth"),
+        ("54-login-with-cookie", "POST", "/login", login_body,
+         {**ck(cookie_rs), **login_h}, "auth"),
+        ("55-logout-no-cookie", "POST", "/logout", None, {}, "auth"),
+        ("55-logout-with-cookie", "POST", "/logout", None, ck(cookie_rs), "auth"),
     ]
 
     return cases

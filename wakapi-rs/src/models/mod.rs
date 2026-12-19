@@ -1,7 +1,7 @@
 pub mod compat_wakatime;
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,7 @@ pub const DEFAULT_PROJECT_LABEL: &str = "default";
 /// Go `time.Time{}` as Unix milliseconds (year 1).
 pub const ZERO_TIME_MS: i64 = -62_135_596_800_000;
 
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone, Default, FromRow)]
 pub struct User {
     pub id: String,
     pub api_key: Option<String>,
@@ -262,7 +262,9 @@ impl HeartbeatInput {
     ) -> Result<Heartbeat, String> {
         let entity = self.entity.unwrap_or_default();
         let time = match self.time {
-            Some(v) => parse_custom_time(&v).ok_or_else(|| "invalid heartbeat object".to_string())?,
+            Some(v) => {
+                parse_custom_time(&v).ok_or_else(|| "invalid heartbeat object".to_string())?
+            }
             None => return Err("invalid heartbeat object".to_string()),
         };
 
@@ -327,11 +329,31 @@ impl HeartbeatInput {
             branch,
             language,
             is_write: self.is_write,
-            editor: if editor.is_empty() { None } else { Some(editor) },
-            ai_model: if ai_model.is_empty() { None } else { Some(ai_model) },
-            operating_system: if op_sys.is_empty() { None } else { Some(op_sys) },
-            machine: if machine.is_empty() { None } else { Some(machine) },
-            user_agent: if user_agent.is_empty() { None } else { Some(user_agent) },
+            editor: if editor.is_empty() {
+                None
+            } else {
+                Some(editor)
+            },
+            ai_model: if ai_model.is_empty() {
+                None
+            } else {
+                Some(ai_model)
+            },
+            operating_system: if op_sys.is_empty() {
+                None
+            } else {
+                Some(op_sys)
+            },
+            machine: if machine.is_empty() {
+                None
+            } else {
+                Some(machine)
+            },
+            user_agent: if user_agent.is_empty() {
+                None
+            } else {
+                Some(user_agent)
+            },
             time,
             hash: None,
             origin: None,
@@ -371,13 +393,21 @@ impl Heartbeat {
         self.editor = canon(&self.editor, &empty);
         self.language = canon(&self.language, canonical_language_names);
         self.ai_model = canon(&self.ai_model, &empty);
-        let cat_empty = self.category.as_deref().map(|s| s.is_empty()).unwrap_or(true);
+        let cat_empty = self
+            .category
+            .as_deref()
+            .map(|s| s.is_empty())
+            .unwrap_or(true);
         if cat_empty {
             let ty = self.r#type.as_deref();
             if matches!(ty, Some("domain") | Some("url")) {
                 self.category = Some("browsing".to_string());
             } else if ty == Some("file")
-                && self.language.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+                && self
+                    .language
+                    .as_deref()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
             {
                 self.category = Some("coding".to_string());
             }

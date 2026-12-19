@@ -13,8 +13,8 @@
 
 use aes::Aes256;
 use aes::cipher::{KeyIvInit, StreamCipher};
-use base64::engine::general_purpose::URL_SAFE;
 use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE;
 use ctr::Ctr128BE;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -212,16 +212,22 @@ pub fn decode_secure_cookie(
     let raw = b64_decode(value).map_err(|_| "base64 decode failed".to_string())?;
     // SplitN(b, "|", 3): mac may contain '|' bytes, part 3 keeps the rest.
     let mut parts = raw.splitn(3, |&c| c == b'|');
-    let ts_raw = parts.next().ok_or_else(|| "the value is not valid".to_string())?;
-    let enc_raw = parts.next().ok_or_else(|| "the value is not valid".to_string())?;
-    let mac_raw = parts.next().ok_or_else(|| "the value is not valid".to_string())?;
+    let ts_raw = parts
+        .next()
+        .ok_or_else(|| "the value is not valid".to_string())?;
+    let enc_raw = parts
+        .next()
+        .ok_or_else(|| "the value is not valid".to_string())?;
+    let mac_raw = parts
+        .next()
+        .ok_or_else(|| "the value is not valid".to_string())?;
     let ts_str = std::str::from_utf8(ts_raw).map_err(|_| "invalid timestamp".to_string())?;
     let enc_str = std::str::from_utf8(enc_raw).map_err(|_| "invalid base64 value".to_string())?;
 
     // verify MAC over "name|timestamp|value" in constant time
     let mac_input = format!("{name}|{ts_str}|{enc_str}");
-    let mut mac = HmacSha256::new_from_slice(hash_key)
-        .map_err(|e| format!("invalid hash key: {e}"))?;
+    let mut mac =
+        HmacSha256::new_from_slice(hash_key).map_err(|e| format!("invalid hash key: {e}"))?;
     mac.update(mac_input.as_bytes());
     mac.verify_slice(mac_raw)
         .map_err(|_| "the value is not valid".to_string())?;
@@ -295,7 +301,11 @@ pub fn create_auth_cookie_with_expiry(
     encode_secure_cookie(AUTH_COOKIE_NAME, &payload, &hash_key, &block_key)
 }
 
-pub fn create_auth_cookie(cfg: &Config, username: &str, password_hash: &str) -> Result<String, String> {
+pub fn create_auth_cookie(
+    cfg: &Config,
+    username: &str,
+    password_hash: &str,
+) -> Result<String, String> {
     create_auth_cookie_with_expiry(
         cfg,
         username,
@@ -305,7 +315,10 @@ pub fn create_auth_cookie(cfg: &Config, username: &str, password_hash: &str) -> 
 }
 
 /// Go `routeutils.ExtractCookieAuthData`.
-pub fn extract_auth_cookie_data(cfg: &Config, cookie_value: &str) -> Result<AuthCookieData, String> {
+pub fn extract_auth_cookie_data(
+    cfg: &Config,
+    cookie_value: &str,
+) -> Result<AuthCookieData, String> {
     let (hash_key, block_key) = auth_keys(cfg);
     let payload = decode_secure_cookie(AUTH_COOKIE_NAME, cookie_value, &hash_key, &block_key)?;
     let data: AuthCookieData =
@@ -425,7 +438,10 @@ mod tests {
         let data = extract_auth_cookie_data(&cfg, &value).expect("decode");
         assert_eq!(data.username, "alice");
         assert!(data.expiry > now_secs());
-        assert!(verify_auth_binding("$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA", &data.password));
+        assert!(verify_auth_binding(
+            "$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA",
+            &data.password
+        ));
         assert!(!verify_auth_binding("other-hash", &data.password));
     }
 
@@ -436,7 +452,13 @@ mod tests {
         let flipped: String = value
             .chars()
             .enumerate()
-            .map(|(i, c)| if i == 5 { if c == 'A' { 'B' } else { 'A' } } else { c })
+            .map(|(i, c)| {
+                if i == 5 {
+                    if c == 'A' { 'B' } else { 'A' }
+                } else {
+                    c
+                }
+            })
             .collect();
         assert!(extract_auth_cookie_data(&cfg, &flipped).is_err());
         assert!(extract_auth_cookie_data(&cfg, "garbage").is_err());

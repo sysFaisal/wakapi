@@ -1,5 +1,5 @@
 use axum::http::header::{HeaderMap, LOCATION};
-use axum::http::{header::CONTENT_TYPE, StatusCode};
+use axum::http::{StatusCode, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 
 use crate::errors::go_not_found_response;
@@ -32,10 +32,7 @@ pub async fn get(headers: HeaderMap) -> Response {
     if is_browser_ua(ua) && !ua.contains("wakatime") {
         return (
             StatusCode::FOUND,
-            [
-                (LOCATION, "/"),
-                (CONTENT_TYPE, "text/html; charset=utf-8"),
-            ],
+            [(LOCATION, "/"), (CONTENT_TYPE, "text/html; charset=utf-8")],
             "<a href=\"/\">Found</a>.\n\n",
         )
             .into_response();

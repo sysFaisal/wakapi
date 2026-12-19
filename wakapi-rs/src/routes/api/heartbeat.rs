@@ -1,10 +1,10 @@
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::header::USER_AGENT;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::errors::AppError;
 use crate::middlewares::authenticate::AuthUser;
@@ -45,8 +45,8 @@ pub async fn post(
         .unwrap_or("")
         .to_string();
 
-    let max_age_ms = parse_go_duration_ms(&state.config.app.heartbeat_max_age)
-        .map_err(AppError::Internal)?;
+    let max_age_ms =
+        parse_go_duration_ms(&state.config.app.heartbeat_max_age).map_err(AppError::Internal)?;
     let now = now_ms();
 
     let mut responses: Vec<Value> = Vec::with_capacity(items.len());
@@ -91,7 +91,11 @@ pub async fn post(
         }
         // Mirrors Go heartbeat-created listeners; synchronous so cache/summary
         // state is deterministic immediately after the request.
-        if let Err(e) = state.summaries.on_heartbeats_created(&user.id, &valid).await {
+        if let Err(e) = state
+            .summaries
+            .on_heartbeats_created(&user.id, &valid)
+            .await
+        {
             tracing::error!("failed to invalidate summaries for {}: {}", user.id, e);
         }
         if let Err(e) = state.durations.on_heartbeats_created(&user).await {
@@ -112,18 +116,11 @@ pub async fn post(
                 "no valid heartbeat object given, some are invalid and some are outdated {}",
                 hint
             ),
-            (false, true) => format!(
-                "no valid heartbeat object given, all are outdated {}",
-                hint
-            ),
+            (false, true) => format!("no valid heartbeat object given, all are outdated {}", hint),
             _ => "no valid heartbeat object given (invalid input)".to_string(),
         };
         return Err(AppError::BadRequest(msg));
     }
 
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "responses": responses })),
-    )
-        .into_response())
+    Ok((StatusCode::CREATED, Json(json!({ "responses": responses }))).into_response())
 }

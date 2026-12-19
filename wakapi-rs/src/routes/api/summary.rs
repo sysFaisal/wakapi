@@ -1,10 +1,8 @@
 use std::collections::HashMap;
 
-use axum::extract::{Query, State};
 use axum::Json;
-use chrono::{
-    Datelike, DateTime, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, Utc,
-};
+use axum::extract::{Query, State};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, Utc};
 
 use crate::errors::AppError;
 use crate::middlewares::authenticate::AuthUser;
@@ -163,7 +161,10 @@ pub(crate) fn resolve_interval_go(
         "week" => (begin_week, now),
         "last_week" => (begin_week - Duration::days(7), begin_week),
         "month" => (begin_month, now),
-        "last_month" => (begin_month.checked_sub_months(Months::new(1)).unwrap(), begin_month),
+        "last_month" => (
+            begin_month.checked_sub_months(Months::new(1)).unwrap(),
+            begin_month,
+        ),
         "year" => (begin_year, now),
         "7_days" => (sub_days(tz, now, 7), now),
         "Last 7 Days from Yesterday" => (
@@ -282,7 +283,8 @@ pub(crate) fn split_range_by_days_ms(from_ms: i64, to_ms: i64, tz: &UserTz) -> V
 
 fn sub_days(tz: &UserTz, now: DateTime<FixedOffset>, days: i64) -> DateTime<FixedOffset> {
     let naive = now.naive_local() - Duration::days(days);
-    tz.from_local(naive).unwrap_or_else(|| now - Duration::days(days))
+    tz.from_local(naive)
+        .unwrap_or_else(|| now - Duration::days(days))
 }
 
 /// Mirrors Go helpers.ResolveIntervalRawTZ / ResolveIntervalTZ.
@@ -339,9 +341,8 @@ fn sort_items(items: &mut [SummaryItem]) {
 }
 
 fn parse_filters(params: &HashMap<String, String>) -> Filters {
-    let get = |name: &str| -> Option<String> {
-        params.get(name).filter(|s| !s.is_empty()).cloned()
-    };
+    let get =
+        |name: &str| -> Option<String> { params.get(name).filter(|s| !s.is_empty()).cloned() };
     let mut f = Filters::default();
     if let Some(v) = get("project") {
         f.project.push(v);
@@ -551,11 +552,7 @@ pub fn canonical_interval_key(interval: &str) -> Option<&'static str> {
 
 /// Resolves a canonical interval key to (from_ms, to_ms) in the user TZ.
 /// Mirrors Go helpers.ResolveIntervalTZ.
-pub fn resolve_interval_ms(
-    canonical_key: &str,
-    tz: &UserTz,
-    start_of_week: i64,
-) -> (i64, i64) {
+pub fn resolve_interval_ms(canonical_key: &str, tz: &UserTz, start_of_week: i64) -> (i64, i64) {
     let now = tz.now_local();
     let today_date = now.date_naive();
     let begin_today = tz.midnight(today_date);
@@ -708,11 +705,26 @@ pub async fn aliased_total_secs(
             }
         }
     }
-    expand_filter_aliases(&mut filters.project, SUMMARY_PROJECT, &aliases, &all_projects);
+    expand_filter_aliases(
+        &mut filters.project,
+        SUMMARY_PROJECT,
+        &aliases,
+        &all_projects,
+    );
     expand_filter_aliases(&mut filters.os, SUMMARY_OS, &aliases, &all_projects);
-    expand_filter_aliases(&mut filters.language, SUMMARY_LANGUAGE, &aliases, &all_projects);
+    expand_filter_aliases(
+        &mut filters.language,
+        SUMMARY_LANGUAGE,
+        &aliases,
+        &all_projects,
+    );
     expand_filter_aliases(&mut filters.editor, SUMMARY_EDITOR, &aliases, &all_projects);
-    expand_filter_aliases(&mut filters.machine, SUMMARY_MACHINE, &aliases, &all_projects);
+    expand_filter_aliases(
+        &mut filters.machine,
+        SUMMARY_MACHINE,
+        &aliases,
+        &all_projects,
+    );
     expand_filter_aliases(&mut filters.branch, SUMMARY_BRANCH, &aliases, &all_projects);
     expand_filter_aliases(&mut filters.category, 8, &aliases, &all_projects);
 
@@ -737,10 +749,8 @@ pub async fn aliased_total_secs(
     let entities = data.entities;
 
     // withProjectLabels + FillBy(Project, Label) + FillMissing (as in summary route).
-    let project_totals: HashMap<String, i64> = projects
-        .iter()
-        .map(|p| (p.key.clone(), p.total))
-        .collect();
+    let project_totals: HashMap<String, i64> =
+        projects.iter().map(|p| (p.key.clone(), p.total)).collect();
     let mut label_map: HashMap<String, i64> = HashMap::new();
     for l in &project_labels {
         let pk = l.project_key.as_deref().unwrap_or("");
@@ -849,67 +859,100 @@ pub(crate) async fn aliased_summary(
             }
         }
     }
-    expand_filter_aliases(&mut filters.project, SUMMARY_PROJECT, &aliases, &all_projects);
+    expand_filter_aliases(
+        &mut filters.project,
+        SUMMARY_PROJECT,
+        &aliases,
+        &all_projects,
+    );
     expand_filter_aliases(&mut filters.os, SUMMARY_OS, &aliases, &all_projects);
-    expand_filter_aliases(&mut filters.language, SUMMARY_LANGUAGE, &aliases, &all_projects);
+    expand_filter_aliases(
+        &mut filters.language,
+        SUMMARY_LANGUAGE,
+        &aliases,
+        &all_projects,
+    );
     expand_filter_aliases(&mut filters.editor, SUMMARY_EDITOR, &aliases, &all_projects);
-    expand_filter_aliases(&mut filters.machine, SUMMARY_MACHINE, &aliases, &all_projects);
+    expand_filter_aliases(
+        &mut filters.machine,
+        SUMMARY_MACHINE,
+        &aliases,
+        &all_projects,
+    );
     expand_filter_aliases(&mut filters.branch, SUMMARY_BRANCH, &aliases, &all_projects);
     expand_filter_aliases(&mut filters.category, 8, &aliases, &all_projects);
 
     let with_details = filters.is_project_details() && !select_filtered_only;
 
-    let mut data = if select_filtered_only
-        && filters.count_distinct_types() == 1
-        && !filters.is_empty()
-    {
-        // Go Retrieve special case (single type + SelectFilteredOnly):
-        // fetch persisted (or recompute) without filtering, then KeepOnly +
-        // ApplyFilter. The Rust retrieve() with filters recomputes from
-        // durations and applies match_duration, which yields the same items
-        // for the kept type; other types must be cleared afterwards.
-        let mut d = state
-            .summaries
-            .retrieve(from_ms, to_ms, user, &filters, None)
-            .await?;
-        // KeepOnly: clear every type except the filtered one.
-        let keep = one_filter_entity(&filters);
-        for t in crate::models::all_summary_types() {
-            if t != keep {
-                if let Some(list) = d.get_by_type_mut(t) {
-                    list.clear();
+    let mut data =
+        if select_filtered_only && filters.count_distinct_types() == 1 && !filters.is_empty() {
+            // Go Retrieve special case (single type + SelectFilteredOnly):
+            // fetch persisted (or recompute) without filtering, then KeepOnly +
+            // ApplyFilter. The Rust retrieve() with filters recomputes from
+            // durations and applies match_duration, which yields the same items
+            // for the kept type; other types must be cleared afterwards.
+            let mut d = state
+                .summaries
+                .retrieve(from_ms, to_ms, user, &filters, None)
+                .await?;
+            // KeepOnly: clear every type except the filtered one.
+            let keep = one_filter_entity(&filters);
+            for t in crate::models::all_summary_types() {
+                if t != keep {
+                    if let Some(list) = d.get_by_type_mut(t) {
+                        list.clear();
+                    }
                 }
             }
-        }
-        // ApplyFilter already enforced by match_duration on durations; the
-        // kept list is already filtered. Keep labels handling below.
-        d
-    } else if select_filtered_only && filters.is_empty() {
-        // WithSelectFilteredOnly on empty filters: flag set but no filter;
-        // Go Retrieve falls through to plain retrieve of persisted summaries.
-        state
-            .summaries
-            .retrieve(from_ms, to_ms, user, &Filters::default(), None)
-            .await?
-    } else {
-        state
-            .summaries
-            .retrieve(from_ms, to_ms, user, &filters, None)
-            .await?
-    };
+            // ApplyFilter already enforced by match_duration on durations; the
+            // kept list is already filtered. Keep labels handling below.
+            d
+        } else if select_filtered_only && filters.is_empty() {
+            // WithSelectFilteredOnly on empty filters: flag set but no filter;
+            // Go Retrieve falls through to plain retrieve of persisted summaries.
+            state
+                .summaries
+                .retrieve(from_ms, to_ms, user, &Filters::default(), None)
+                .await?
+        } else {
+            state
+                .summaries
+                .retrieve(from_ms, to_ms, user, &filters, None)
+                .await?
+        };
 
     let canonical_map = &state.config.app.canonical_language_names;
 
-    let mut projects = apply_aliases(std::mem::take(&mut data.projects), SUMMARY_PROJECT, &aliases, canonical_map);
-    let mut languages = apply_aliases(std::mem::take(&mut data.languages), SUMMARY_LANGUAGE, &aliases, canonical_map);
-    let mut editors = apply_aliases(std::mem::take(&mut data.editors), SUMMARY_EDITOR, &aliases, canonical_map);
+    let mut projects = apply_aliases(
+        std::mem::take(&mut data.projects),
+        SUMMARY_PROJECT,
+        &aliases,
+        canonical_map,
+    );
+    let mut languages = apply_aliases(
+        std::mem::take(&mut data.languages),
+        SUMMARY_LANGUAGE,
+        &aliases,
+        canonical_map,
+    );
+    let mut editors = apply_aliases(
+        std::mem::take(&mut data.editors),
+        SUMMARY_EDITOR,
+        &aliases,
+        canonical_map,
+    );
     let mut operating_systems = apply_aliases(
         std::mem::take(&mut data.operating_systems),
         SUMMARY_OS,
         &aliases,
         canonical_map,
     );
-    let mut machines = apply_aliases(std::mem::take(&mut data.machines), SUMMARY_MACHINE, &aliases, canonical_map);
+    let mut machines = apply_aliases(
+        std::mem::take(&mut data.machines),
+        SUMMARY_MACHINE,
+        &aliases,
+        canonical_map,
+    );
     let mut categories = apply_aliases(
         std::mem::take(&mut data.categories),
         SUMMARY_CATEGORY,
@@ -927,10 +970,8 @@ pub(crate) async fn aliased_summary(
     let mut entities = std::mem::take(&mut data.entities);
 
     // withProjectLabels -> FillBy(Project, Label) -> FillMissing.
-    let project_totals: HashMap<String, i64> = projects
-        .iter()
-        .map(|p| (p.key.clone(), p.total))
-        .collect();
+    let project_totals: HashMap<String, i64> =
+        projects.iter().map(|p| (p.key.clone(), p.total)).collect();
     let mut label_map: HashMap<String, i64> = HashMap::new();
     for l in &project_labels {
         let pk = l.project_key.as_deref().unwrap_or("");
@@ -1090,7 +1131,12 @@ pub async fn get(
             }
         }
     }
-    expand_filter_aliases(&mut filters.project, SUMMARY_PROJECT, &aliases, &all_projects);
+    expand_filter_aliases(
+        &mut filters.project,
+        SUMMARY_PROJECT,
+        &aliases,
+        &all_projects,
+    );
     expand_filter_aliases(&mut filters.os, SUMMARY_OS, &aliases, &all_projects);
     expand_filter_aliases(
         &mut filters.language,
@@ -1129,49 +1175,15 @@ pub async fn get(
     };
 
     let canonical_map = &state.config.app.canonical_language_names;
-    let mut projects = apply_aliases(
-        data.projects,
-        SUMMARY_PROJECT,
-        &aliases,
-        canonical_map,
-    );
-    let mut languages = apply_aliases(
-        data.languages,
-        SUMMARY_LANGUAGE,
-        &aliases,
-        canonical_map,
-    );
-    let mut editors = apply_aliases(
-        data.editors,
-        SUMMARY_EDITOR,
-        &aliases,
-        canonical_map,
-    );
-    let mut operating_systems = apply_aliases(
-        data.operating_systems,
-        SUMMARY_OS,
-        &aliases,
-        canonical_map,
-    );
-    let mut machines = apply_aliases(
-        data.machines,
-        SUMMARY_MACHINE,
-        &aliases,
-        canonical_map,
-    );
-    let mut categories = apply_aliases(
-        data.categories,
-        SUMMARY_CATEGORY,
-        &aliases,
-        canonical_map,
-    );
+    let mut projects = apply_aliases(data.projects, SUMMARY_PROJECT, &aliases, canonical_map);
+    let mut languages = apply_aliases(data.languages, SUMMARY_LANGUAGE, &aliases, canonical_map);
+    let mut editors = apply_aliases(data.editors, SUMMARY_EDITOR, &aliases, canonical_map);
+    let mut operating_systems =
+        apply_aliases(data.operating_systems, SUMMARY_OS, &aliases, canonical_map);
+    let mut machines = apply_aliases(data.machines, SUMMARY_MACHINE, &aliases, canonical_map);
+    let mut categories = apply_aliases(data.categories, SUMMARY_CATEGORY, &aliases, canonical_map);
     let mut branches = if include_entities {
-        apply_aliases(
-            data.branches,
-            SUMMARY_BRANCH,
-            &aliases,
-            canonical_map,
-        )
+        apply_aliases(data.branches, SUMMARY_BRANCH, &aliases, canonical_map)
     } else {
         Vec::new()
     };
@@ -1184,10 +1196,8 @@ pub async fn get(
     let mut labels: Vec<SummaryItem>;
 
     // Aliased(): withProjectLabels -> FillBy(Project, Label) -> FillMissing().
-    let project_totals: HashMap<String, i64> = projects
-        .iter()
-        .map(|p| (p.key.clone(), p.total))
-        .collect();
+    let project_totals: HashMap<String, i64> =
+        projects.iter().map(|p| (p.key.clone(), p.total)).collect();
     let mut label_map: HashMap<String, i64> = HashMap::new();
     for l in &project_labels {
         let project_key = l.project_key.as_deref().unwrap_or("");

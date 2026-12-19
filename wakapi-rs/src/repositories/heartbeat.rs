@@ -91,12 +91,11 @@ impl HeartbeatRepository {
 
     /// Mirrors Go HeartbeatRepository.GetEntitySetByUser for project dimension.
     pub async fn distinct_projects(&self, user_id: &str) -> Result<Vec<String>, AppError> {
-        let rows: Vec<Option<String>> = sqlx::query_scalar(
-            "SELECT DISTINCT project FROM heartbeats WHERE user_id = ?",
-        )
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT DISTINCT project FROM heartbeats WHERE user_id = ?")
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows
             .into_iter()
             .flatten()
@@ -170,16 +169,32 @@ impl HeartbeatRepository {
     pub async fn get_user_agents_by_user(
         &self,
         user_id: &str,
-    ) -> Result<Vec<(String, Option<String>, Option<String>, Option<String>, i64, i64)>, AppError> {
-        let rows: Vec<(Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<i64>)> =
-            sqlx::query_as(
-                "SELECT user_agent, operating_system, editor, ai_model, MIN(time), MAX(time) \
+    ) -> Result<
+        Vec<(
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+        )>,
+        AppError,
+    > {
+        let rows: Vec<(
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        )> = sqlx::query_as(
+            "SELECT user_agent, operating_system, editor, ai_model, MIN(time), MAX(time) \
                  FROM heartbeats WHERE user_id = ? AND user_agent IS NOT NULL AND user_agent != '' \
                  GROUP BY user_agent, operating_system, editor, ai_model",
-            )
-            .bind(user_id)
-            .fetch_all(&self.pool)
-            .await?;
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows
             .into_iter()
             .map(|(ua, os, ed, ai, mn, mx)| {
@@ -249,7 +264,10 @@ impl HeartbeatRepository {
 
     /// Mirrors Go HeartbeatRepository.CountByUsers (group counts for the
     /// given users; users without heartbeats are omitted, as in Go Find).
-    pub async fn count_by_users(&self, user_ids: &[String]) -> Result<Vec<(String, i64)>, AppError> {
+    pub async fn count_by_users(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<(String, i64)>, AppError> {
         if user_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -269,11 +287,10 @@ impl HeartbeatRepository {
     }
 
     pub async fn get_first_all(&self) -> Result<Vec<(String, i64)>, AppError> {
-        let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
-            "SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id")
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows
             .into_iter()
             .filter_map(|(u, t)| t.map(|t| (u, t)))

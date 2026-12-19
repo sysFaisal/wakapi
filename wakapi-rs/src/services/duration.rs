@@ -2,9 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::errors::AppError;
-use crate::models::{
-    Duration, Filters, User, ZERO_TIME_MS,
-};
+use crate::models::{Duration, Filters, User, ZERO_TIME_MS};
 use crate::repositories::duration::DurationRepository;
 use crate::repositories::heartbeat::HeartbeatRepository;
 use crate::services::language_mapping::LanguageMappingService;
@@ -57,9 +55,7 @@ impl DurationService {
 
         for hb in heartbeats {
             // Go ExcludeFromDurations: (type == "app" AND category == "ai coding")
-            if hb.r#type.as_deref() == Some("app")
-                && hb.category.as_deref() == Some("ai coding")
-            {
+            if hb.r#type.as_deref() == Some("app") && hb.category.as_deref() == Some("ai coding") {
                 continue;
             }
             let mut d1 = Duration::new_from_heartbeat(&hb, timeout_ns);
@@ -132,7 +128,12 @@ impl DurationService {
         Ok(())
     }
 
-    fn filter<'a>(&self, durations: Vec<Duration>, user: &User, filters: &Filters) -> Vec<Duration> {
+    fn filter<'a>(
+        &self,
+        durations: Vec<Duration>,
+        user: &User,
+        filters: &Filters,
+    ) -> Vec<Duration> {
         durations
             .into_iter()
             .filter(|d| filters.match_duration(d))
@@ -147,10 +148,7 @@ impl DurationService {
         user: &User,
         filters: &Filters,
     ) -> Result<Vec<Duration>, AppError> {
-        let mut durations = self
-            .repo
-            .get_all_within(from_ms, to_ms, &user.id)
-            .await?;
+        let mut durations = self.repo.get_all_within(from_ms, to_ms, &user.id).await?;
         if !filters.is_empty() {
             durations.retain(|d| Self::filters_to_matches(d, filters));
         }
@@ -177,11 +175,7 @@ impl DurationService {
     }
 
     /// Mirrors Go DurationService.merge.
-    fn merge(
-        d1: Vec<Duration>,
-        d2: Vec<Duration>,
-        user: &User,
-    ) -> Result<Vec<Duration>, AppError> {
+    fn merge(d1: Vec<Duration>, d2: Vec<Duration>, user: &User) -> Result<Vec<Duration>, AppError> {
         if d1.is_empty() {
             return Ok(d2);
         }
@@ -190,8 +184,8 @@ impl DurationService {
         }
         let middle_left = d1.last().unwrap().clone();
         let middle_right = d2.first().unwrap().clone();
-        let diff_ns = (middle_right.time_ms - middle_left.time_ms) * 1_000_000
-            - middle_left.duration_ns;
+        let diff_ns =
+            (middle_right.time_ms - middle_left.time_ms) * 1_000_000 - middle_left.duration_ns;
         if diff_ns < 0 {
             return Err(AppError::Internal(
                 "failed to merge durations due to overlap".to_string(),
@@ -236,8 +230,9 @@ impl DurationService {
         skip_cache: bool,
     ) -> Result<Vec<Duration>, AppError> {
         let effective_timeout = custom_timeout_ns.unwrap_or_else(|| user.heartbeats_timeout_ns());
-        let skip_cache =
-            skip_cache || effective_timeout != user.heartbeats_timeout_ns() || filters.is_project_details();
+        let skip_cache = skip_cache
+            || effective_timeout != user.heartbeats_timeout_ns()
+            || filters.is_project_details();
 
         if skip_cache {
             let mut durations = self
@@ -333,14 +328,7 @@ impl DurationService {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let durations = self
-            .get(
-                from_ms,
-                now_ms,
-                user,
-                &Filters::default(),
-                None,
-                force_all,
-            )
+            .get(from_ms, now_ms, user, &Filters::default(), None, force_all)
             .await?;
 
         if force_all {
@@ -356,5 +344,4 @@ impl DurationService {
     pub async fn on_heartbeats_created(&self, user: &User) -> Result<(), AppError> {
         self.regenerate(user, true).await
     }
-
 }

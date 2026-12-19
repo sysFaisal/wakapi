@@ -24,7 +24,9 @@ impl LeaderboardService {
         limit: i64,
         skip: i64,
     ) -> Result<Vec<LeaderboardItemRanked>, AppError> {
-        self.repo.get_all_aggregated(intervals, by, limit, skip).await
+        self.repo
+            .get_all_aggregated(intervals, by, limit, skip)
+            .await
     }
 
     pub async fn get_by_user_and_interval(

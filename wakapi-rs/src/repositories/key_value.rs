@@ -43,4 +43,12 @@ impl KeyValueRepository {
         .await?;
         Ok(())
     }
+
+    pub async fn delete(&self, key: &str) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM key_string_values WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }

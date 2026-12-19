@@ -6,8 +6,8 @@ use crate::repositories::diagnostics::DiagnosticsRepository;
 use crate::repositories::duration::DurationRepository;
 use crate::repositories::heartbeat::HeartbeatRepository;
 use crate::repositories::key_value::KeyValueRepository;
-use crate::repositories::leaderboard::LeaderboardRepository;
 use crate::repositories::language_mapping::LanguageMappingRepository;
+use crate::repositories::leaderboard::LeaderboardRepository;
 use crate::repositories::metrics::MetricsRepository;
 use crate::repositories::project_label::ProjectLabelRepository;
 use crate::repositories::summary::SummaryRepository;
@@ -18,12 +18,13 @@ use crate::services::diagnostics::DiagnosticsService;
 use crate::services::duration::DurationService;
 use crate::services::heartbeat::HeartbeatService;
 use crate::services::key_value::KeyValueService;
-use crate::services::leaderboard::LeaderboardService;
 use crate::services::language_mapping::LanguageMappingService;
+use crate::services::leaderboard::LeaderboardService;
 use crate::services::metrics::MetricsService;
 use crate::services::project_label::ProjectLabelService;
 use crate::services::summary::SummaryService;
 use crate::services::user::UserService;
+use crate::utils::rate_limit::RateLimiter;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -41,6 +42,7 @@ pub struct AppState {
     pub diagnostics: DiagnosticsService,
     pub leaderboards: LeaderboardService,
     pub metrics: MetricsService,
+    pub rate_limiter: RateLimiter,
 }
 
 impl AppState {
@@ -93,6 +95,7 @@ impl AppState {
             diagnostics: DiagnosticsService::new(diagnostics_repo),
             leaderboards: LeaderboardService::new(leaderboard_repo),
             metrics: MetricsService::new(metrics_repo),
+            rate_limiter: RateLimiter::new(),
         }
     }
 }

@@ -5,9 +5,9 @@ use chrono::{Duration as ChronoDuration, Local, TimeZone};
 
 use crate::errors::AppError;
 use crate::models::{
-    all_summary_types, Filters, Heartbeat, SummaryData, SummaryItem, User, SUMMARY_BRANCH,
-    SUMMARY_CATEGORY, SUMMARY_EDITOR, SUMMARY_ENTITY, SUMMARY_LANGUAGE, SUMMARY_MACHINE,
-    SUMMARY_OS, SUMMARY_PROJECT, ZERO_TIME_MS,
+    Filters, Heartbeat, SUMMARY_BRANCH, SUMMARY_CATEGORY, SUMMARY_EDITOR, SUMMARY_ENTITY,
+    SUMMARY_LANGUAGE, SUMMARY_MACHINE, SUMMARY_OS, SUMMARY_PROJECT, SummaryData, SummaryItem, User,
+    ZERO_TIME_MS, all_summary_types,
 };
 use crate::repositories::summary::SummaryRepository;
 use crate::services::duration::DurationService;
@@ -150,7 +150,8 @@ impl SummaryService {
     ) -> Result<SummaryData, AppError> {
         let requested_timeout = custom_timeout_ns.unwrap_or_else(|| user.heartbeats_timeout_ns());
         let requires_filtering = !filters.is_empty();
-        let must_recompute = requires_filtering || requested_timeout != user.heartbeats_timeout_ns();
+        let must_recompute =
+            requires_filtering || requested_timeout != user.heartbeats_timeout_ns();
 
         let mut summaries = if !must_recompute {
             let mut result = self
@@ -265,10 +266,8 @@ impl SummaryService {
     }
 
     fn merge_summary_items(existing: Vec<SummaryItem>, new: &[SummaryItem]) -> Vec<SummaryItem> {
-        let mut items: HashMap<String, SummaryItem> = existing
-            .into_iter()
-            .map(|i| (i.key.clone(), i))
-            .collect();
+        let mut items: HashMap<String, SummaryItem> =
+            existing.into_iter().map(|i| (i.key.clone(), i)).collect();
         for item in new {
             if let Some(it) = items.get_mut(&item.key) {
                 it.total += item.total;
@@ -323,18 +322,24 @@ impl SummaryService {
             processed.insert(s.from_ms);
         }
         final_summary.from_ms = min_time;
-        final_summary.to_ms = if max_time < min_time { min_time } else { max_time };
+        final_summary.to_ms = if max_time < min_time {
+            min_time
+        } else {
+            max_time
+        };
         Ok(final_summary)
     }
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn item(key: &str, total: i64) -> SummaryItem {
-        SummaryItem { key: key.to_string(), total }
+        SummaryItem {
+            key: key.to_string(),
+            total,
+        }
     }
 
     #[test]
@@ -365,8 +370,18 @@ mod tests {
 
         // Cross-day gap: summaries end/start at 10:00 and 12:00 next day UTC.
         let day = 86_400_000i64;
-        let s1 = SummaryData { user_id: "u".into(), from_ms: 0, to_ms: 10 * 3_600_000, ..Default::default() };
-        let s2 = SummaryData { user_id: "u".into(), from_ms: day + 12 * 3_600_000, to_ms: day + 13 * 3_600_000, ..Default::default() };
+        let s1 = SummaryData {
+            user_id: "u".into(),
+            from_ms: 0,
+            to_ms: 10 * 3_600_000,
+            ..Default::default()
+        };
+        let s2 = SummaryData {
+            user_id: "u".into(),
+            from_ms: day + 12 * 3_600_000,
+            to_ms: day + 13 * 3_600_000,
+            ..Default::default()
+        };
         let missing = SummaryService::get_missing_intervals(0, 2 * day, &[s1, s2], false);
         // Adjacent days produce no intra-gap; only the post tail is missing.
         assert_eq!(missing, vec![(day + 13 * 3_600_000, 2 * day)]);

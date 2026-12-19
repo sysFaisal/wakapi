@@ -1,7 +1,59 @@
 pub mod badge;
+pub mod captcha;
 pub mod cookie;
+pub mod form;
+pub mod password;
+pub mod rate_limit;
 
 use std::collections::HashMap;
+
+/// Go `models.MailPattern` (`[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+`).
+pub fn valid_email(email: &str) -> bool {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+").expect("valid email pattern")
+    });
+    email.is_empty() || re.is_match(email)
+}
+
+/// Go `utils.ValidateUsername`: at least one char, not "current", no spaces.
+pub fn valid_username(username: &str) -> bool {
+    !username.is_empty() && username != "current" && !username.contains(' ')
+}
+
+/// Go `utils.ValidatePassword`: at least six characters.
+pub fn valid_password(password: &str) -> bool {
+    password.len() >= 6
+}
+
+/// uuid v4 string, matching `uuid.NewV4().String()` output shape.
+pub fn uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("failed to read random bytes");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
 
 /// Format a datetime like Go `time.Time.MarshalJSON` (RFC3339Nano):
 /// fractional seconds with trailing zeros trimmed, omitted when zero;
@@ -109,15 +161,65 @@ pub struct ParsedUserAgent {
 }
 
 const AI_TOOLS: &[&str] = &[
-    "claude", "claude-code", "chatgpt", "copilot", "github-copilot-cli", "codex", "codex-cli",
-    "continue", "cody", "roo-code", "roocode", "opencode", "opencode-cli", "cursor",
-    "cursor-agent", "cursor-agent-cli", "windsurf", "qoder", "kiro", "cline", "cline-cli",
-    "qwen-code", "qwen-code-cli", "pi", "goose", "amp", "grok-build", "codebuff",
-    "codebuff-cli", "codewhale", "codewhale-cli", "crush", "crush-cli", "devin", "droid",
-    "droid-cli", "forge", "forge-cli", "hermes", "ibm-bob", "ibm-bob-cli", "kilo-code",
-    "kilo-code-cli", "kimi-code", "kimi-code-cli", "lingtai-tui", "mistral-vibe",
-    "mistral-vibe-cli", "mux", "omp", "omp-cli", "openclaw", "openclaw-cli", "open-design",
-    "quickdesk", "warp", "zcode", "zed", "zerostack",
+    "claude",
+    "claude-code",
+    "chatgpt",
+    "copilot",
+    "github-copilot-cli",
+    "codex",
+    "codex-cli",
+    "continue",
+    "cody",
+    "roo-code",
+    "roocode",
+    "opencode",
+    "opencode-cli",
+    "cursor",
+    "cursor-agent",
+    "cursor-agent-cli",
+    "windsurf",
+    "qoder",
+    "kiro",
+    "cline",
+    "cline-cli",
+    "qwen-code",
+    "qwen-code-cli",
+    "pi",
+    "goose",
+    "amp",
+    "grok-build",
+    "codebuff",
+    "codebuff-cli",
+    "codewhale",
+    "codewhale-cli",
+    "crush",
+    "crush-cli",
+    "devin",
+    "droid",
+    "droid-cli",
+    "forge",
+    "forge-cli",
+    "hermes",
+    "ibm-bob",
+    "ibm-bob-cli",
+    "kilo-code",
+    "kilo-code-cli",
+    "kimi-code",
+    "kimi-code-cli",
+    "lingtai-tui",
+    "mistral-vibe",
+    "mistral-vibe-cli",
+    "mux",
+    "omp",
+    "omp-cli",
+    "openclaw",
+    "openclaw-cli",
+    "open-design",
+    "quickdesk",
+    "warp",
+    "zcode",
+    "zed",
+    "zerostack",
 ];
 
 const KNOWN_OS: &[&str] = &["linux", "windows", "macos", "darwin", "win", "mac", "wsl"];
@@ -380,9 +482,7 @@ fn apply_unit(num: &str, unit: &str) -> Result<f64, String> {
 
 use std::str::FromStr;
 
-use chrono::{
-    DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Utc,
-};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
 /// Shared user timezone helper (mirrors Go User.TZ + summary route formatting).
