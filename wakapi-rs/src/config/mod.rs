@@ -6,6 +6,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub quick_start: bool,
     pub server: ServerConfig,
     pub db: DbConfig,
     pub app: AppConfig,
@@ -38,6 +39,7 @@ pub struct AppConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            quick_start: false,
             server: ServerConfig::default(),
             db: DbConfig::default(),
             app: AppConfig::default(),

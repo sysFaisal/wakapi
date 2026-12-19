@@ -5,6 +5,22 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+pub const SUMMARY_PROJECT: u8 = 0;
+pub const SUMMARY_LANGUAGE: u8 = 1;
+pub const SUMMARY_EDITOR: u8 = 2;
+pub const SUMMARY_OS: u8 = 3;
+pub const SUMMARY_MACHINE: u8 = 4;
+pub const SUMMARY_LABEL: u8 = 5;
+pub const SUMMARY_BRANCH: u8 = 6;
+pub const SUMMARY_ENTITY: u8 = 7;
+pub const SUMMARY_CATEGORY: u8 = 8;
+pub const SUMMARY_AI_MODEL: u8 = 9;
+pub const UNKNOWN_SUMMARY_KEY: &str = "unknown";
+pub const DEFAULT_PROJECT_LABEL: &str = "default";
+
+/// Go `time.Time{}` as Unix milliseconds (year 1).
+pub const ZERO_TIME_MS: i64 = -62_135_596_800_000;
+
 #[derive(Debug, Clone, FromRow)]
 pub struct User {
     pub id: String,
@@ -51,6 +67,10 @@ impl User {
             Some(v) if v > 0 => v * 1000,
             _ => 600_000,
         }
+    }
+
+    pub fn heartbeats_timeout_ns(&self) -> i64 {
+        self.heartbeats_timeout_ms() * 1_000_000
     }
 
     pub fn location_name(&self) -> &str {
@@ -348,12 +368,266 @@ fn compute_hash(hb: &Heartbeat) -> String {
     format!("{:x}", hasher.finish())
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Mirrors Go `models.Duration` (sqlite: time in epoch ms, durations in ns).
+#[derive(Debug, Clone, FromRow, Default)]
+pub struct Duration {
+    pub id: i64,
+    pub user_id: String,
+    #[sqlx(rename = "time")]
+    pub time_ms: i64,
+    #[sqlx(rename = "duration")]
+    pub duration_ns: i64,
+    pub project: String,
+    pub language: String,
+    pub editor: String,
+    pub operating_system: String,
+    pub machine: String,
+    pub category: String,
+    pub ai_model: String,
+    pub branch: String,
+    pub entity: String,
+    pub extension: String,
+    pub num_heartbeats: i64,
+    pub group_hash: String,
+    #[sqlx(rename = "timeout")]
+    pub timeout_ns: i64,
+    #[sqlx(default)]
+    pub exclude_entity: bool,
+}
+
+impl Duration {
+    pub fn time_end_ms(&self) -> i64 {
+        self.time_ms + self.duration_ns / 1_000_000
+    }
+
+    pub fn with_entity_ignored(mut self) -> Self {
+        self.exclude_entity = true;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout_ns: i64) -> Self {
+        self.timeout_ns = timeout_ns;
+        self
+    }
+
+    pub fn new_from_heartbeat(h: &Heartbeat, timeout_ns: i64) -> Self {
+        let filename = match h.entity.rfind(['/', '\\']) {
+            Some(i) => &h.entity[i + 1..],
+            None => h.entity.as_str(),
+        };
+        let parts: Vec<&str> = filename.split('.').collect();
+        let extension = if parts.len() > 1 {
+            let start = (parts.len() as isize - 2).max(1) as usize;
+            parts[start..].join(".")
+        } else {
+            String::new()
+        };
+        Duration {
+            id: 0,
+            user_id: h.user_id.clone(),
+            time_ms: h.time,
+            duration_ns: 0,
+            project: h.project.clone().unwrap_or_default(),
+            language: h.language.clone().unwrap_or_default(),
+            editor: h.editor.clone().unwrap_or_default(),
+            operating_system: h.operating_system.clone().unwrap_or_default(),
+            machine: h.machine.clone().unwrap_or_default(),
+            category: h.category.clone().unwrap_or_default(),
+            ai_model: h.ai_model.clone().unwrap_or_default(),
+            branch: h.branch.clone().unwrap_or_default(),
+            entity: h.entity.clone(),
+            extension,
+            num_heartbeats: 1,
+            group_hash: String::new(),
+            timeout_ns,
+            exclude_entity: false,
+        }
+    }
+
+    /// ponytail: std DefaultHasher instead of Go's xxhash+hashstructure; hashes are
+    /// only compared within this process/table. Upgrade to xxhash if cross-language
+    /// group_hash equality matters for merge() against Go-written rows.
+    pub fn hashed(mut self) -> Self {
+        self.rehash();
+        self
+    }
+
+    pub fn rehash(&mut self) {
+        let mut hasher = DefaultHasher::new();
+        self.user_id.hash(&mut hasher);
+        self.project.hash(&mut hasher);
+        self.language.hash(&mut hasher);
+        self.editor.hash(&mut hasher);
+        self.operating_system.hash(&mut hasher);
+        self.machine.hash(&mut hasher);
+        self.category.hash(&mut hasher);
+        self.ai_model.hash(&mut hasher);
+        self.branch.hash(&mut hasher);
+        self.extension.hash(&mut hasher);
+        if !self.exclude_entity {
+            self.entity.hash(&mut hasher);
+        }
+        self.group_hash = format!("{:x}", hasher.finish());
+    }
+
+    pub fn augmented(&mut self, mappings: &HashMap<String, String>) {
+        let mut max_prec: i64 = -1;
+        let haystack = format!(".{}", self.extension);
+        for (ext, target) in mappings {
+            let suffix = format!(".{}", ext);
+            if haystack.ends_with(&suffix) {
+                let prec = ext.matches('.').count() as i64;
+                if prec > max_prec {
+                    self.language = target.clone();
+                    max_prec = prec;
+                }
+            }
+        }
+    }
+
+    pub fn get_key(&self, t: u8) -> String {
+        let key = match t {
+            SUMMARY_PROJECT => self.project.as_str(),
+            SUMMARY_EDITOR => self.editor.as_str(),
+            SUMMARY_LANGUAGE => self.language.as_str(),
+            SUMMARY_OS => self.operating_system.as_str(),
+            SUMMARY_MACHINE => self.machine.as_str(),
+            SUMMARY_BRANCH => self.branch.as_str(),
+            SUMMARY_ENTITY => self.entity.as_str(),
+            SUMMARY_CATEGORY => self.category.as_str(),
+            SUMMARY_AI_MODEL => self.ai_model.as_str(),
+            _ => "",
+        };
+        if key.is_empty() {
+            UNKNOWN_SUMMARY_KEY.to_string()
+        } else {
+            key.to_string()
+        }
+    }
+}
+
+pub fn persisted_summary_types() -> Vec<u8> {
+    vec![
+        SUMMARY_PROJECT,
+        SUMMARY_LANGUAGE,
+        SUMMARY_EDITOR,
+        SUMMARY_OS,
+        SUMMARY_MACHINE,
+        SUMMARY_CATEGORY,
+    ]
+}
+
+pub fn all_summary_types() -> Vec<u8> {
+    vec![
+        SUMMARY_PROJECT,
+        SUMMARY_LANGUAGE,
+        SUMMARY_EDITOR,
+        SUMMARY_OS,
+        SUMMARY_MACHINE,
+        SUMMARY_LABEL,
+        SUMMARY_BRANCH,
+        SUMMARY_ENTITY,
+        SUMMARY_CATEGORY,
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct SummaryItem {
     pub key: String,
     pub total: i64,
 }
 
+/// Internal summary (timestamps epoch ms; item totals seconds).
+#[derive(Debug, Clone, Default)]
+pub struct SummaryData {
+    pub id: i64,
+    pub user_id: String,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub num_heartbeats: i64,
+    pub projects: Vec<SummaryItem>,
+    pub languages: Vec<SummaryItem>,
+    pub editors: Vec<SummaryItem>,
+    pub operating_systems: Vec<SummaryItem>,
+    pub machines: Vec<SummaryItem>,
+    pub labels: Vec<SummaryItem>,
+    pub branches: Vec<SummaryItem>,
+    pub entities: Vec<SummaryItem>,
+    pub categories: Vec<SummaryItem>,
+}
+
+impl SummaryData {
+    pub fn new_empty(user_id: &str) -> Self {
+        Self {
+            user_id: user_id.to_string(),
+            ..Default::default()
+        }
+    }
+
+    pub fn get_by_type(&self, t: u8) -> &Vec<SummaryItem> {
+        match t {
+            SUMMARY_PROJECT => &self.projects,
+            SUMMARY_LANGUAGE => &self.languages,
+            SUMMARY_EDITOR => &self.editors,
+            SUMMARY_OS => &self.operating_systems,
+            SUMMARY_MACHINE => &self.machines,
+            SUMMARY_LABEL => &self.labels,
+            SUMMARY_BRANCH => &self.branches,
+            SUMMARY_ENTITY => &self.entities,
+            SUMMARY_CATEGORY => &self.categories,
+            _ => &self.categories,
+        }
+    }
+
+    pub fn get_by_type_mut(&mut self, t: u8) -> Option<&mut Vec<SummaryItem>> {
+        match t {
+            SUMMARY_PROJECT => Some(&mut self.projects),
+            SUMMARY_LANGUAGE => Some(&mut self.languages),
+            SUMMARY_EDITOR => Some(&mut self.editors),
+            SUMMARY_OS => Some(&mut self.operating_systems),
+            SUMMARY_MACHINE => Some(&mut self.machines),
+            SUMMARY_LABEL => Some(&mut self.labels),
+            SUMMARY_BRANCH => Some(&mut self.branches),
+            SUMMARY_ENTITY => Some(&mut self.entities),
+            SUMMARY_CATEGORY => Some(&mut self.categories),
+            _ => None,
+        }
+    }
+
+    pub fn total_time_by(&self, t: u8) -> i64 {
+        self.get_by_type(t).iter().map(|i| i.total).sum()
+    }
+
+    pub fn find_first_present_type(&self) -> Option<u8> {
+        all_summary_types()
+            .into_iter()
+            .find(|&t| self.total_time_by(t) != 0)
+    }
+
+    pub fn total_time(&self) -> i64 {
+        match self.find_first_present_type() {
+            Some(t) => self.total_time_by(t),
+            None => 0,
+        }
+    }
+
+    pub fn sort_items(&mut self) {
+        fn sort(v: &mut [SummaryItem]) {
+            v.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.key.cmp(&b.key)));
+        }
+        sort(&mut self.projects);
+        sort(&mut self.languages);
+        sort(&mut self.editors);
+        sort(&mut self.operating_systems);
+        sort(&mut self.machines);
+        sort(&mut self.labels);
+        sort(&mut self.branches);
+        sort(&mut self.entities);
+        sort(&mut self.categories);
+    }
+}
+
+/// JSON response shape (RFC3339 timestamps formatted by the route).
 #[derive(Debug, Serialize)]
 pub struct Summary {
     pub user_id: String,
@@ -368,4 +642,79 @@ pub struct Summary {
     pub branches: Option<Vec<SummaryItem>>,
     pub entities: Option<Vec<SummaryItem>>,
     pub categories: Vec<SummaryItem>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Filters {
+    pub project: Vec<String>,
+    pub os: Vec<String>,
+    pub language: Vec<String>,
+    pub editor: Vec<String>,
+    pub machine: Vec<String>,
+    pub label: Vec<String>,
+    pub branch: Vec<String>,
+    pub category: Vec<String>,
+    pub ai_model: Vec<String>,
+}
+
+impl Filters {
+    pub fn exists(list: &[String]) -> bool {
+        !list.is_empty() && list[0] != ""
+    }
+
+    pub fn project_exists(&self) -> bool {
+        Self::exists(&self.project)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !(Self::exists(&self.project)
+            || Self::exists(&self.os)
+            || Self::exists(&self.language)
+            || Self::exists(&self.editor)
+            || Self::exists(&self.machine)
+            || Self::exists(&self.label)
+            || Self::exists(&self.branch)
+            || Self::exists(&self.category)
+            || Self::exists(&self.ai_model))
+    }
+
+    /// Go Filters.IsProjectDetails (SelectFilteredOnly is always false for API summary).
+    pub fn is_project_details(&self) -> bool {
+        self.project_exists()
+    }
+
+    pub fn count_distinct_types(&self) -> usize {
+        [
+            &self.project,
+            &self.os,
+            &self.language,
+            &self.editor,
+            &self.machine,
+            &self.label,
+            &self.branch,
+            &self.category,
+            &self.ai_model,
+        ]
+        .into_iter()
+        .filter(|l| Self::exists(l))
+        .count()
+    }
+
+    pub fn matches(list: &[String], value: &str) -> bool {
+        list.is_empty()
+            || list
+                .iter()
+                .any(|s| s == value || (s == "-" && value.is_empty()))
+    }
+
+    /// Go Filters.MatchDuration (branch/entity/label are not checked there).
+    pub fn match_duration(&self, d: &Duration) -> bool {
+        Self::matches(&self.project, &d.project)
+            && Self::matches(&self.os, &d.operating_system)
+            && Self::matches(&self.language, &d.language)
+            && Self::matches(&self.editor, &d.editor)
+            && Self::matches(&self.machine, &d.machine)
+            && Self::matches(&self.category, &d.category)
+            && Self::matches(&self.ai_model, &d.ai_model)
+    }
 }

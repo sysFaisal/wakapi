@@ -89,6 +89,14 @@ pub async fn post(
         if !user.has_data {
             state.users.set_has_data(&user.id).await?;
         }
+        // Mirrors Go heartbeat-created listeners; synchronous so cache/summary
+        // state is deterministic immediately after the request.
+        if let Err(e) = state.summaries.on_heartbeats_created(&user.id, &valid).await {
+            tracing::error!("failed to invalidate summaries for {}: {}", user.id, e);
+        }
+        if let Err(e) = state.durations.on_heartbeats_created(&user).await {
+            tracing::error!("failed to regenerate durations for {}: {}", user.id, e);
+        }
     }
 
     let all_invalid = responses

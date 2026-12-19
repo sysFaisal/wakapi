@@ -72,6 +72,12 @@ async fn main() {
         > 0;
     if !has_sqlx_migrations && has_users_location {
         tracing::info!("detected Go GORM schema, skipping sqlx migrations");
+        // Fase 2 tables are additive and GORM-compatible; ensure they exist on
+        // DBs initialized from Go or from the 0001+0002 parity seed.
+        sqlx::raw_sql(include_str!("../migrations/0003_durations_summaries.sql"))
+            .execute(&pool)
+            .await
+            .expect("failed to ensure fase 2 tables");
     } else {
         sqlx::migrate!("./migrations")
             .run(&pool)
@@ -80,6 +86,15 @@ async fn main() {
     }
 
     let state = AppState::new(config.clone(), pool);
+    if !config.quick_start {
+        // TODO Phase 2+: replace one-shot startup aggregation with daily cron schedule.
+        let agg_state = state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = agg_state.aggregation.aggregate_summaries().await {
+                tracing::error!("startup aggregation failed: {}", e);
+            }
+        });
+    }
     let app = Router::new()
         .nest("/api", api::router())
         .with_state(state);

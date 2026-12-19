@@ -142,4 +142,25 @@ impl HeartbeatRepository {
         let rows = q.fetch_all(&self.pool).await?;
         Ok(rows)
     }
+
+    pub async fn get_latest_time(&self, user_id: &str) -> Result<Option<i64>, AppError> {
+        let t: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(time) FROM heartbeats WHERE user_id = ?")
+                .bind(user_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(t)
+    }
+
+    pub async fn get_first_all(&self) -> Result<Vec<(String, i64)>, AppError> {
+        let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(u, t)| t.map(|t| (u, t)))
+            .collect())
+    }
 }

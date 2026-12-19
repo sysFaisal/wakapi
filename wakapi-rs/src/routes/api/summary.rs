@@ -1,18 +1,16 @@
 use std::collections::HashMap;
-use std::str::FromStr;
 
 use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{
-    DateTime, Datelike, Duration, FixedOffset, Local, Months, NaiveDate, NaiveDateTime,
-    SecondsFormat, TimeZone, Utc,
+    DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, Utc,
 };
-use chrono_tz::Tz;
 
 use crate::errors::AppError;
 use crate::middlewares::authenticate::AuthUser;
-use crate::models::{Alias, Heartbeat, Summary, SummaryItem};
+use crate::models::{Alias, Filters, Summary, SummaryItem};
 use crate::state::AppState;
+use crate::utils::UserTz;
 
 const SUMMARY_PROJECT: i64 = 0;
 const SUMMARY_LANGUAGE: i64 = 1;
@@ -21,73 +19,6 @@ const SUMMARY_OS: i64 = 3;
 const SUMMARY_MACHINE: i64 = 4;
 const SUMMARY_BRANCH: i64 = 6;
 const SUMMARY_CATEGORY: i64 = 8;
-
-#[derive(Clone, Copy)]
-enum UserTz {
-    Named(Tz),
-    Local,
-}
-
-impl UserTz {
-    fn from_location(loc: &str) -> Self {
-        if loc.is_empty() || loc == "Local" {
-            return UserTz::Local;
-        }
-        match Tz::from_str(loc) {
-            Ok(tz) => UserTz::Named(tz),
-            Err(_) => UserTz::Local,
-        }
-    }
-
-    fn from_local(&self, naive: NaiveDateTime) -> Option<DateTime<FixedOffset>> {
-        match self {
-            UserTz::Named(tz) => tz
-                .from_local_datetime(&naive)
-                .earliest()
-                .map(|d| d.fixed_offset()),
-            UserTz::Local => Local
-                .from_local_datetime(&naive)
-                .earliest()
-                .map(|d| d.fixed_offset()),
-        }
-    }
-
-    fn midnight(&self, date: NaiveDate) -> DateTime<FixedOffset> {
-        let naive = date.and_hms_opt(0, 0, 0).unwrap();
-        self.from_local(naive).unwrap_or_else(|| {
-            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc).fixed_offset()
-        })
-    }
-
-    fn to_local(&self, utc: DateTime<Utc>) -> DateTime<FixedOffset> {
-        match self {
-            UserTz::Named(tz) => utc.with_timezone(tz).fixed_offset(),
-            UserTz::Local => utc.with_timezone(&Local).fixed_offset(),
-        }
-    }
-
-    fn now_local(&self) -> DateTime<FixedOffset> {
-        self.to_local(Utc::now())
-    }
-
-    fn date_of(&self, ms: i64) -> Option<NaiveDate> {
-        DateTime::<Utc>::from_timestamp_millis(ms).map(|d| match self {
-            UserTz::Named(tz) => d.with_timezone(tz).date_naive(),
-            UserTz::Local => d.with_timezone(&Local).date_naive(),
-        })
-    }
-
-    fn fmt_ms(&self, ms: i64) -> String {
-        DateTime::<Utc>::from_timestamp_millis(ms)
-            .map(|d| self.to_local(d).to_rfc3339_opts(SecondsFormat::AutoSi, true))
-            .unwrap_or_default()
-    }
-
-    fn fmt_dt(&self, dt: DateTime<FixedOffset>) -> String {
-        self.to_local(dt.with_timezone(&Utc))
-            .to_rfc3339_opts(SecondsFormat::AutoSi, true)
-    }
-}
 
 fn zero_time() -> DateTime<FixedOffset> {
     let naive = NaiveDate::from_ymd_opt(1, 1, 1)
@@ -160,208 +91,13 @@ fn resolve_interval(
     (from, to)
 }
 
-fn key_of_str(v: &str) -> String {
-    if v.is_empty() {
-        "unknown".to_string()
-    } else {
-        v.to_string()
-    }
-}
-
-fn add(map: &mut HashMap<String, i64>, key: String, total_ms: i64) {
-    *map.entry(key).or_insert(0) += total_ms;
-}
-
 fn sort_items(items: &mut [SummaryItem]) {
     items.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.key.cmp(&b.key)));
 }
 
-fn to_items(map: HashMap<String, i64>) -> Vec<SummaryItem> {
-    // Go aggregateBy stores SummaryItem.Total as duration seconds (v / time.Second)
-    let mut items: Vec<SummaryItem> = map
-        .into_iter()
-        .map(|(key, total_ms)| SummaryItem {
-            key,
-            total: total_ms / 1000,
-        })
-        .collect();
-    sort_items(&mut items);
-    items
-}
-
-fn extension_of(entity: &str) -> String {
-    let filename = entity.rsplit(['/', '\\']).next().unwrap_or(entity);
-    let parts: Vec<&str> = filename.split('.').collect();
-    if parts.len() > 1 {
-        let start = (parts.len() as isize - 2).max(1) as usize;
-        parts[start..].join(".")
-    } else {
-        String::new()
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct GroupKey {
-    project: String,
-    language: String,
-    editor: String,
-    operating_system: String,
-    machine: String,
-    category: String,
-    ai_model: String,
-    branch: String,
-    extension: String,
-    entity: String,
-}
-
-struct DurationGroup {
-    time_ms: i64,
-    duration_ms: i64,
-    key: GroupKey,
-    /// Language after Duration.Augmented (raw language stays in `key` for grouping).
-    language: String,
-}
-
-fn opt(v: &Option<String>) -> String {
-    v.clone().unwrap_or_default()
-}
-
-fn group_key(hb: &Heartbeat, include_entities: bool) -> GroupKey {
-    GroupKey {
-        project: opt(&hb.project),
-        language: opt(&hb.language),
-        editor: opt(&hb.editor),
-        operating_system: opt(&hb.operating_system),
-        machine: opt(&hb.machine),
-        category: opt(&hb.category),
-        ai_model: opt(&hb.ai_model),
-        branch: opt(&hb.branch),
-        extension: extension_of(&hb.entity),
-        entity: if include_entities {
-            hb.entity.clone()
-        } else {
-            String::new()
-        },
-    }
-}
-
-/// Mirrors Go DurationService.getLive aggregation (grouping, timeout, same-day in user TZ).
-fn compute_durations(
-    heartbeats: &[Heartbeat],
-    timeout_ms: i64,
-    tz: &UserTz,
-    include_entities: bool,
-) -> Vec<DurationGroup> {
-    let mut groups: Vec<DurationGroup> = Vec::new();
-    let mut latest_idx: Option<usize> = None;
-
-    for hb in heartbeats {
-        // models.ExcludeFromDurations: type=app AND category="ai coding"
-        if hb.r#type.as_deref() == Some("app") && hb.category.as_deref() == Some("ai coding") {
-            continue;
-        }
-        let key = group_key(hb, include_entities);
-        match latest_idx {
-            None => {
-                let language = key.language.clone();
-                groups.push(DurationGroup {
-                    time_ms: hb.time,
-                    duration_ms: 0,
-                    key,
-                    language,
-                });
-                latest_idx = Some(0);
-            }
-            Some(li) => {
-                let prev_time = groups[li].time_ms + groups[li].duration_ms;
-                let same_day = tz.date_of(hb.time) == tz.date_of(groups[li].time_ms);
-                let dur = if same_day { hb.time - prev_time } else { 0 };
-                let contribution = if dur < timeout_ms { dur } else { 0 };
-                groups[li].duration_ms += contribution;
-                if dur >= timeout_ms || groups[li].key != key || !same_day {
-                    let language = key.language.clone();
-                    groups.push(DurationGroup {
-                        time_ms: hb.time,
-                        duration_ms: 0,
-                        key,
-                        language,
-                    });
-                    latest_idx = Some(groups.len() - 1);
-                }
-            }
-        }
-    }
-    groups
-}
-
-/// Mirrors Go models.Duration.Augmented: longest matching extension wins.
-fn augment_languages(groups: &mut [DurationGroup], mappings: &HashMap<String, String>) {
-    for g in groups {
-        let haystack = format!(".{}", g.key.extension);
-        let mut max_prec: i64 = -1;
-        for (ending, target) in mappings {
-            let suffix = format!(".{}", ending);
-            if haystack.ends_with(&suffix) {
-                let prec = ending.matches('.').count() as i64;
-                if prec > max_prec {
-                    g.language = target.clone();
-                    max_prec = prec;
-                }
-            }
-        }
-    }
-}
-
-#[derive(Default, Clone)]
-struct Filters {
-    project: Vec<String>,
-    os: Vec<String>,
-    language: Vec<String>,
-    editor: Vec<String>,
-    machine: Vec<String>,
-    label: Vec<String>,
-    branch: Vec<String>,
-    category: Vec<String>,
-}
-
-impl Filters {
-    fn exists(list: &[String]) -> bool {
-        !list.is_empty() && list[0] != ""
-    }
-
-    fn project_exists(&self) -> bool {
-        Self::exists(&self.project)
-    }
-
-    /// Go Filters.IsProjectDetails (SelectFilteredOnly is always false for API summary).
-    fn is_project_details(&self) -> bool {
-        self.project_exists()
-    }
-
-    fn matches(list: &[String], value: &str) -> bool {
-        list.is_empty()
-            || list
-                .iter()
-                .any(|s| s == value || (s == "-" && value.is_empty()))
-    }
-
-    /// Go Filters.MatchDuration (branch/entity/label are not checked there).
-    fn match_duration(&self, d: &DurationGroup) -> bool {
-        Self::matches(&self.project, &d.key.project)
-            && Self::matches(&self.os, &d.key.operating_system)
-            && Self::matches(&self.language, &d.language)
-            && Self::matches(&self.editor, &d.key.editor)
-            && Self::matches(&self.machine, &d.key.machine)
-            && Self::matches(&self.category, &d.key.category)
-    }
-}
-
 fn parse_filters(params: &HashMap<String, String>) -> Filters {
     let get = |name: &str| -> Option<String> {
-        params
-            .get(name)
-            .filter(|s| !s.is_empty())
-            .cloned()
+        params.get(name).filter(|s| !s.is_empty()).cloned()
     };
     let mut f = Filters::default();
     if let Some(v) = get("project") {
@@ -562,7 +298,7 @@ pub async fn get(
     let tz = UserTz::from_location(user.location_name());
     let start_of_week = user.start_of_week_day();
 
-    let (from, to) = if let Some(interval) = get_param("interval") {
+    let (from, to) = if let Some(interval) = get_param("interval").or_else(|| get_param("start")) {
         resolve_interval(interval, &tz, start_of_week)
     } else {
         let from_raw = get_param("from")
@@ -637,100 +373,60 @@ pub async fn get(
     );
 
     let include_entities = filters.is_project_details();
-
-    // Go DurationService always aggregates from all heartbeats first, then filters
-    // the resulting durations (avoids false gaps when filtering by project etc.).
-    let heartbeats = state
-        .heartbeats
-        .repo()
-        .find_all_in_range(
-            &user.id,
-            from.timestamp_millis(),
-            to.timestamp_millis(),
-        )
-        .await?;
-
-    let timeout_ms = user.heartbeats_timeout_ms();
-    let mut groups = compute_durations(&heartbeats, timeout_ms, &tz, include_entities);
-
-    // Language mappings: server custom_languages overridden by user mappings.
-    let language_mappings = state
-        .language_mappings
-        .resolve_by_user(&user.id)
-        .await
-        .unwrap_or_default();
-    augment_languages(&mut groups, &language_mappings);
-
-    // DurationService.filter: MatchDuration + ExcludeUnknownProjects.
-    let filtered_groups: Vec<&DurationGroup> = groups
-        .iter()
-        .filter(|g| filters.match_duration(g))
-        .filter(|g| !(user.exclude_unknown_projects() && g.key.project.is_empty()))
-        .collect();
-
-    let mut projects = HashMap::new();
-    let mut languages = HashMap::new();
-    let mut editors = HashMap::new();
-    let mut operating_systems = HashMap::new();
-    let mut machines = HashMap::new();
-    let mut categories = HashMap::new();
-    let mut branches_map = HashMap::new();
-    let mut entities_map = HashMap::new();
-
-    for g in &filtered_groups {
-        let d = g.duration_ms;
-        add(&mut projects, key_of_str(&g.key.project), d);
-        add(&mut languages, key_of_str(&g.language), d);
-        add(&mut editors, key_of_str(&g.key.editor), d);
-        add(&mut operating_systems, key_of_str(&g.key.operating_system), d);
-        add(&mut machines, key_of_str(&g.key.machine), d);
-        add(&mut categories, key_of_str(&g.key.category), d);
-        if include_entities {
-            add(&mut branches_map, key_of_str(&g.key.branch), d);
-            add(&mut entities_map, key_of_str(&g.key.entity), d);
-        }
-    }
+    let from_ms = from.timestamp_millis();
+    let to_ms = to.timestamp_millis();
+    let data = if recompute {
+        state
+            .summaries
+            .summarize(from_ms, to_ms, &user, &filters, None)
+            .await?
+    } else {
+        state
+            .summaries
+            .retrieve(from_ms, to_ms, &user, &filters, None)
+            .await?
+    };
 
     let canonical_map = &state.config.app.canonical_language_names;
     let mut projects = apply_aliases(
-        to_items(projects),
+        data.projects,
         SUMMARY_PROJECT,
         &aliases,
         canonical_map,
     );
     let mut languages = apply_aliases(
-        to_items(languages),
+        data.languages,
         SUMMARY_LANGUAGE,
         &aliases,
         canonical_map,
     );
     let mut editors = apply_aliases(
-        to_items(editors),
+        data.editors,
         SUMMARY_EDITOR,
         &aliases,
         canonical_map,
     );
     let mut operating_systems = apply_aliases(
-        to_items(operating_systems),
+        data.operating_systems,
         SUMMARY_OS,
         &aliases,
         canonical_map,
     );
     let mut machines = apply_aliases(
-        to_items(machines),
+        data.machines,
         SUMMARY_MACHINE,
         &aliases,
         canonical_map,
     );
     let mut categories = apply_aliases(
-        to_items(categories),
+        data.categories,
         SUMMARY_CATEGORY,
         &aliases,
         canonical_map,
     );
     let mut branches = if include_entities {
         apply_aliases(
-            to_items(branches_map),
+            data.branches,
             SUMMARY_BRANCH,
             &aliases,
             canonical_map,
@@ -740,27 +436,11 @@ pub async fn get(
     };
     // Go WithResolvedAliases does not resolve aliases for entities/files.
     let mut entities = if include_entities {
-        to_items(entities_map)
+        data.entities
     } else {
         Vec::new()
     };
-    let mut labels: Vec<SummaryItem> = Vec::new();
-
-    // Go Summary.TotalTime() (before labels/fill), used by Retrieve.
-    let sum = |items: &Vec<SummaryItem>| -> i64 { items.iter().map(|i| i.total).sum() };
-    let raw_total_seconds = [
-        &projects,
-        &languages,
-        &editors,
-        &operating_systems,
-        &machines,
-        &labels,
-        &categories,
-    ]
-    .into_iter()
-    .map(sum)
-    .find(|&t| t != 0)
-    .unwrap_or(0);
+    let mut labels: Vec<SummaryItem>;
 
     // Aliased(): withProjectLabels -> FillBy(Project, Label) -> FillMissing().
     let project_totals: HashMap<String, i64> = projects
@@ -827,17 +507,8 @@ pub async fn get(
         sort_items(e);
     }
 
-    let (from_out, to_out) = if !filtered_groups.is_empty() {
-        let first = filtered_groups.first().unwrap().time_ms;
-        let last = filtered_groups.last().unwrap().time_ms;
-        if !recompute && raw_total_seconds == 0 {
-            (tz.fmt_dt(from), tz.fmt_dt(to))
-        } else {
-            (tz.fmt_ms(first), tz.fmt_ms(last))
-        }
-    } else {
-        (tz.fmt_dt(from), tz.fmt_dt(to))
-    };
+    let from_out = tz.fmt_ms(data.from_ms);
+    let to_out = tz.fmt_ms(data.to_ms);
 
     let summary = Summary {
         user_id: user.id.clone(),

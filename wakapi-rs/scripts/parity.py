@@ -17,7 +17,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]  # repo root (parent of wakapi-rs)
@@ -95,7 +95,8 @@ def generate_go_config(db_path):
 
 
 def generate_rust_config(db_path):
-    return f"""server:
+    return f"""quick_start: true
+server:
   listen_ipv4: 127.0.0.1
   port: {PORT}
   base_path: /
@@ -112,6 +113,7 @@ def seed_db(template_db):
     db = sqlite3.connect(template_db)
     db.executescript((RS / "migrations" / "0001_init.sql").read_text())
     db.executescript((RS / "migrations" / "0002_phase1_core.sql").read_text())
+    db.executescript((RS / "migrations" / "0003_durations_summaries.sql").read_text())
     now_ms = int(time.time() * 1000)
     db.execute(
         "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec) "
@@ -168,6 +170,71 @@ def seed_db(template_db):
             "VALUES (?, ?, 'file', ?, ?, ?, ?, 1, 'vscode', 'Linux', 'box', ?, ?, ?)",
             ("user2", entity, category, project, branch, language, ts, f"u2-h{i}", ts),
         )
+
+    # ---- Fase 2 persistent durations/summaries scenarios ----
+    today = datetime.now(timezone.utc).date()
+
+    def day_ms(offset, h=0, mi=0, sec=0, ms=0):
+        dd = today + timedelta(days=offset)
+        dt = datetime(dd.year, dd.month, dd.day, h, mi, sec, ms * 1000, tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+
+    for uid, key in [("user3", "apikey-u3"), ("user4", "apikey-u4"), ("user5", "apikey-u5")]:
+        db.execute(
+            "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, "
+            "has_data, heartbeats_timeout_sec, location, start_of_week) "
+            "VALUES (?, ?, ?, ?, ?, ?, 0, 600, ?, 1)",
+            (uid, key, f"{uid}@example.com", "", now_ms, now_ms, ""),
+        )
+
+    hb_counter = {"user3": 0, "user4": 0, "user5": 0}
+
+    def add_hb(uid, ts, project, entity=None):
+        n = hb_counter[uid]
+        hb_counter[uid] = n + 1
+        db.execute(
+            "INSERT INTO heartbeats (user_id, entity, type, category, project, branch, language, "
+            "is_write, editor, operating_system, machine, time, hash, created_at) "
+            "VALUES (?, ?, 'file', 'coding', ?, 'main', 'Go', 1, 'vim', 'Linux', 'box', ?, ?, ?)",
+            (uid, entity or f"/tmp/{project}.go", project, ts, f"{uid}-seed-{n}", ts),
+        )
+
+    def add_summary(uid, from_ms, to_ms, num_hb, project_key, total):
+        cur = db.execute(
+            "INSERT INTO summaries (user_id, from_time, to_time, num_heartbeats) VALUES (?, ?, ?, ?)",
+            (uid, from_ms, to_ms, num_hb),
+        )
+        sid = cur.lastrowid
+        for typ, key in [
+            (0, project_key), (1, "Go"), (2, "vim"), (3, "Linux"),
+            (4, "box"), (8, "coding"),
+        ]:
+            db.execute(
+                "INSERT INTO summary_items (summary_id, type, key, total) VALUES (?, ?, ?, ?)",
+                (sid, typ, key, total),
+            )
+
+    # user3: persisted summary matching its 4 heartbeats -> Retrieve uses cache, Summarize recomputes live.
+    add_summary("user3", day_ms(-1, 10), day_ms(-1, 10, 5), 4, "cached-proj", 500)
+    for i, (mi, sec) in enumerate(((0, 0), (1, 0), (1, 30), (4, 0))):
+        add_hb("user3", day_ms(-1, 10, mi, sec), "live-proj" if i < 3 else "cached-proj")
+
+    # user4: persisted summaries with a missing day in between (cross-day gap).
+    add_summary("user4", day_ms(-3, 10), day_ms(-3, 10, 2), 2, "seed-old", 100)
+    add_summary("user4", day_ms(-1, 12), day_ms(-1, 12, 5), 2, "seed-recent", 300)
+    add_hb("user4", day_ms(-3, 10, 0, 0), "old-live")
+    add_hb("user4", day_ms(-3, 10, 1, 30), "old-live")
+    add_hb("user4", day_ms(-2, 11, 0, 0), "gap-a")
+    add_hb("user4", day_ms(-2, 11, 2, 0), "gap-b")
+    add_hb("user4", day_ms(-2, 11, 3, 0), "gap-b")
+    add_hb("user4", day_ms(-2, 11, 5, 0), "gap-a")
+    add_hb("user4", day_ms(-1, 12, 0, 0), "recent-live")
+    add_hb("user4", day_ms(-1, 12, 4, 30), "recent-live")
+
+    # user5: stale persisted summary covering seeded heartbeats; an older POST deletes it.
+    add_summary("user5", day_ms(-1, 10), day_ms(-1, 10, 3), 2, "stale-cached", 777)
+    add_hb("user5", day_ms(-1, 10, 0, 0), "live-new")
+    add_hb("user5", day_ms(-1, 10, 1, 0), "live-new")
     db.commit()
     db.close()
 
@@ -235,6 +302,28 @@ def build_cases():
     ro_auth = {"Authorization": f"Basic {ro_b64}"}
     u2_b64 = base64.b64encode(b"apikey-u2").decode()
     u2_auth = {"Authorization": f"Basic {u2_b64}"}
+    u3_b64 = base64.b64encode(b"apikey-u3").decode()
+    u3_auth = {"Authorization": f"Basic {u3_b64}"}
+    u4_b64 = base64.b64encode(b"apikey-u4").decode()
+    u4_auth = {"Authorization": f"Basic {u4_b64}"}
+    u5_b64 = base64.b64encode(b"apikey-u5").decode()
+    u5_auth = {"Authorization": f"Basic {u5_b64}"}
+
+    yday = (today - timedelta(days=1)).isoformat()
+    d3 = (today - timedelta(days=3)).isoformat()
+    today_s = today.isoformat()
+
+    def hist_hb(offset_s):
+        dd = today + timedelta(days=-1)
+        base = datetime(dd.year, dd.month, dd.day, 9, 0, 0, tzinfo=timezone.utc)
+        ts = int((base + timedelta(seconds=offset_s)).timestamp())
+        return {
+            "entity": "/tmp/hist.go", "type": "file", "project": "historical",
+            "branch": "main", "language": "Go", "editor": "vim",
+            "operating_system": "Linux", "machine": "box", "category": "coding",
+            "is_write": True, "time": ts,
+        }
+    old_batch = [hist_hb(0), hist_hb(60), hist_hb(90)]
 
     return [
         ("01-health-json", "GET", "/api/health", None,
@@ -275,6 +364,20 @@ def build_cases():
          None, u2_auth, "summary"),
         ("20-summary-u2-language-alias", "GET",
          "/api/summary?interval=today&language=JavaScriptLang", None, u2_auth, "summary"),
+        # ---- Fase 2: persisted summaries / cache vs recompute / gaps / invalidation ----
+        ("21-cache-seeded-retrieve", "GET",
+         f"/api/summary?from={yday}&to={today_s}", None, u3_auth, "summary"),
+        ("22-cache-recompute", "GET",
+         f"/api/summary?from={yday}&to={today_s}&recompute=true", None, u3_auth, "summary"),
+        ("23-gap-seeded-retrieve", "GET",
+         f"/api/summary?from={d3}&to={today_s}", None, u4_auth, "summary"),
+        ("24-gap-recompute", "GET",
+         f"/api/summary?from={d3}&to={today_s}&recompute=true", None, u4_auth, "summary"),
+        ("25-oldhb-before", "GET",
+         f"/api/summary?from={yday}&to={today_s}", None, u5_auth, "summary"),
+        ("26-oldhb-post", "POST", "/api/heartbeats", old_batch, u5_auth, "json"),
+        ("27-oldhb-after", "GET",
+         f"/api/summary?from={yday}&to={today_s}", None, u5_auth, "summary"),
     ]
 
 
@@ -304,8 +407,8 @@ def run_server(side, template_db, cases):
         for name, method, path, body, headers, kind in cases:
             status, raw = request(method, path, body, headers)
             results[name] = {"status": status, "body": raw.decode("utf-8", "replace"), "kind": kind}
-            if name.startswith("05-"):
-                time.sleep(0.4)  # let Go background duration regeneration settle
+            if name.startswith("05-") or name.endswith("-post"):
+                time.sleep(0.6)  # let Go background duration/summary invalidation settle
         return results
     finally:
         try:
@@ -436,6 +539,23 @@ def compare(go, rs):
     return ok, rows
 
 
+def check_persisted():
+    counts = {}
+    for side in ("go", "rust"):
+        con = sqlite3.connect(WORK / f"{side}.db")
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for t in ("durations", "summaries", "summary_items"):
+            assert t in tables, f"{side}: missing table {t}"
+        d = con.execute("SELECT COUNT(*) FROM durations").fetchone()[0]
+        sm = con.execute("SELECT COUNT(*) FROM summaries").fetchone()[0]
+        si = con.execute("SELECT COUNT(*) FROM summary_items").fetchone()[0]
+        con.close()
+        assert d > 0, f"{side}: durations table not populated"
+        counts[side] = (d, sm, si)
+    assert counts["go"][1] == counts["rust"][1] > 0, f"summary rows differ: {counts}"
+    assert counts["go"][2] == counts["rust"][2] > 0, f"summary_items rows differ: {counts}"
+    print(f"[db] persisted rows (durations, summaries, summary_items): go={counts['go']} rust={counts['rust']}")
+
 def main():
     WORK.mkdir(parents=True, exist_ok=True)
     build_all()
@@ -447,6 +567,7 @@ def main():
     print(f"[run] port={PORT} cases={len(cases)}")
     go = run_server("go", template, cases)
     rust = run_server("rust", template, cases)
+    check_persisted()
     ok, rows = compare(go, rust)
     (WORK / "results-go.json").write_text(json.dumps(go, indent=2))
     (WORK / "results-rust.json").write_text(json.dumps(rust, indent=2))
@@ -455,7 +576,7 @@ def main():
         print(f"{verdict:8} {name}")
         if verdict == "FAIL":
             print(f"         {detail[:2000]}")
-        if name.startswith(("09-", "10-", "14-", "15", "16-", "17-", "18-", "19-", "20-")):
+        if name.startswith(("09-", "10-", "14-", "15", "16-", "17-", "18-", "19-", "20-", "21-", "22-", "23-", "24-", "25-", "27-")):
             print(f"         GO:   {json.dumps(gsum, ensure_ascii=False)}")
             print(f"         RUST: {json.dumps(rsum, ensure_ascii=False)}")
     print()

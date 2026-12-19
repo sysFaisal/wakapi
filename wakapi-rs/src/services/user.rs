@@ -37,4 +37,8 @@ impl UserService {
     pub async fn set_has_data(&self, user_id: &str) -> Result<(), AppError> {
         self.repo.set_has_data(user_id).await
     }
+
+    pub async fn get_all(&self) -> Result<Vec<User>, AppError> {
+        self.repo.get_all().await
+    }
 }

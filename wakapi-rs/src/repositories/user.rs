@@ -64,4 +64,11 @@ impl UserRepository {
             .await?;
         Ok(())
     }
+
+    pub async fn get_all(&self) -> Result<Vec<User>, AppError> {
+        let rows = sqlx::query_as::<_, User>("SELECT * FROM users ORDER BY id ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
 }

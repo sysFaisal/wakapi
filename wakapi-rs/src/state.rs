@@ -2,16 +2,21 @@ use sqlx::SqlitePool;
 
 use crate::config::Config;
 use crate::repositories::alias::AliasRepository;
+use crate::repositories::duration::DurationRepository;
 use crate::repositories::heartbeat::HeartbeatRepository;
 use crate::repositories::key_value::KeyValueRepository;
 use crate::repositories::language_mapping::LanguageMappingRepository;
 use crate::repositories::project_label::ProjectLabelRepository;
+use crate::repositories::summary::SummaryRepository;
 use crate::repositories::user::UserRepository;
+use crate::services::aggregation::AggregationService;
 use crate::services::alias::AliasService;
+use crate::services::duration::DurationService;
 use crate::services::heartbeat::HeartbeatService;
 use crate::services::key_value::KeyValueService;
 use crate::services::language_mapping::LanguageMappingService;
 use crate::services::project_label::ProjectLabelService;
+use crate::services::summary::SummaryService;
 use crate::services::user::UserService;
 
 #[derive(Clone)]
@@ -24,6 +29,9 @@ pub struct AppState {
     pub language_mappings: LanguageMappingService,
     pub key_values: KeyValueService,
     pub project_labels: ProjectLabelService,
+    pub durations: DurationService,
+    pub summaries: SummaryService,
+    pub aggregation: AggregationService,
 }
 
 impl AppState {
@@ -34,19 +42,37 @@ impl AppState {
         let language_mapping_repo = LanguageMappingRepository::new(pool.clone());
         let key_value_repo = KeyValueRepository::new(pool.clone());
         let project_label_repo = ProjectLabelRepository::new(pool.clone());
+        let duration_repo = DurationRepository::new(pool.clone());
+        let summary_repo = SummaryRepository::new(pool.clone());
         let custom_languages = config.app.custom_languages.clone();
+
+        let user_service = UserService::new(user_repo);
+        let language_mappings =
+            LanguageMappingService::new(language_mapping_repo, custom_languages);
+        let durations = DurationService::new(
+            duration_repo,
+            heartbeat_repo.clone(),
+            language_mappings.clone(),
+        );
+        let summaries = SummaryService::new(summary_repo, durations.clone());
+        let aggregation = AggregationService::new(
+            user_service.clone(),
+            summaries.clone(),
+            durations.clone(),
+            heartbeat_repo.clone(),
+        );
         Self {
             config,
             pool,
-            users: UserService::new(user_repo),
+            users: user_service,
             heartbeats: HeartbeatService::new(heartbeat_repo),
             aliases: AliasService::new(alias_repo),
-            language_mappings: LanguageMappingService::new(
-                language_mapping_repo,
-                custom_languages,
-            ),
+            language_mappings,
             key_values: KeyValueService::new(key_value_repo),
             project_labels: ProjectLabelService::new(project_label_repo),
+            durations,
+            summaries,
+            aggregation,
         }
     }
 }

@@ -350,3 +350,84 @@ fn apply_unit(num: &str, unit: &str) -> Result<f64, String> {
     };
     Ok(n * factor_ms)
 }
+
+use std::str::FromStr;
+
+use chrono::{
+    DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat,
+    TimeZone, Utc,
+};
+use chrono_tz::Tz;
+
+/// Shared user timezone helper (mirrors Go User.TZ + summary route formatting).
+#[derive(Clone, Copy, Debug)]
+pub enum UserTz {
+    Named(Tz),
+    Local,
+}
+
+impl UserTz {
+    pub fn from_location(loc: &str) -> Self {
+        if loc.is_empty() || loc == "Local" {
+            return UserTz::Local;
+        }
+        match Tz::from_str(loc) {
+            Ok(tz) => UserTz::Named(tz),
+            Err(_) => UserTz::Local,
+        }
+    }
+
+    pub fn from_local(&self, naive: NaiveDateTime) -> Option<DateTime<FixedOffset>> {
+        match self {
+            UserTz::Named(tz) => tz
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|d| d.fixed_offset()),
+            UserTz::Local => Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|d| d.fixed_offset()),
+        }
+    }
+
+    pub fn midnight(&self, date: NaiveDate) -> DateTime<FixedOffset> {
+        let naive = date.and_hms_opt(0, 0, 0).unwrap();
+        self.from_local(naive).unwrap_or_else(|| {
+            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc).fixed_offset()
+        })
+    }
+
+    pub fn midnight_ms(&self, date: NaiveDate) -> i64 {
+        self.midnight(date).timestamp_millis()
+    }
+
+    pub fn to_local(&self, utc: DateTime<Utc>) -> DateTime<FixedOffset> {
+        match self {
+            UserTz::Named(tz) => utc.with_timezone(tz).fixed_offset(),
+            UserTz::Local => utc.with_timezone(&Local).fixed_offset(),
+        }
+    }
+
+    pub fn now_local(&self) -> DateTime<FixedOffset> {
+        self.to_local(Utc::now())
+    }
+
+    pub fn local_dt_ms(&self, ms: i64) -> Option<DateTime<FixedOffset>> {
+        DateTime::<Utc>::from_timestamp_millis(ms).map(|d| self.to_local(d))
+    }
+
+    pub fn date_of(&self, ms: i64) -> Option<NaiveDate> {
+        self.local_dt_ms(ms).map(|d| d.date_naive())
+    }
+
+    pub fn fmt_ms(&self, ms: i64) -> String {
+        DateTime::<Utc>::from_timestamp_millis(ms)
+            .map(|d| self.to_local(d).to_rfc3339_opts(SecondsFormat::AutoSi, true))
+            .unwrap_or_default()
+    }
+
+    pub fn fmt_dt(&self, dt: DateTime<FixedOffset>) -> String {
+        self.to_local(dt.with_timezone(&Utc))
+            .to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    }
+}
