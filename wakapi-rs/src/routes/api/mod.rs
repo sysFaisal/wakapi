@@ -1,4 +1,5 @@
 pub mod avatar;
+pub mod badge;
 pub mod diagnostics;
 pub mod health;
 pub mod heartbeat;
@@ -30,6 +31,11 @@ pub fn router() -> Router<AppState> {
         )
         .route("/plugins/errors", post(diagnostics::post))
         .route("/avatar/{*rest}", get(avatar::get))
+        .route("/badge/{user}/{*rest}", get(badge::badge_svg))
+        .route(
+            "/compat/shields/v1/{user}/{*rest}",
+            get(badge::badge_shields),
+        )
         .route("/summary", get(summary::get))
         .route("/summary/", get(summary::get))
 }

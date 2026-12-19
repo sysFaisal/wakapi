@@ -1,3 +1,5 @@
+pub mod badge;
+
 use std::collections::HashMap;
 
 /// Go `strutil.Capitalize`: upper-case the first rune, lower-case the rest.

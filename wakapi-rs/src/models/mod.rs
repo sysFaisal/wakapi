@@ -682,6 +682,10 @@ impl Filters {
         Self::exists(&self.project)
     }
 
+    pub fn branch_exists(&self) -> bool {
+        Self::exists(&self.branch)
+    }
+
     pub fn is_empty(&self) -> bool {
         !(Self::exists(&self.project)
             || Self::exists(&self.os)

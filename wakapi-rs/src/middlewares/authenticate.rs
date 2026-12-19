@@ -35,6 +35,30 @@ impl<const FULL_ACCESS: bool> FromRequestParts<AppState> for AuthUser<FULL_ACCES
     }
 }
 
+/// Optional principal lookup for public routes (`/api/badge/`, compat APIs):
+/// returns the user when a valid API key is presented, else None. Mirrors the
+/// Go optional-auth middleware used by the badge handler.
+pub async fn try_optional_user(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Option<User> {
+    let key = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| {
+            let split: Vec<&str> = h.split(' ').collect();
+            if split.len() == 2 && (split[0] == "Basic" || split[0] == "Bearer") {
+                STANDARD.decode(split[1]).ok().and_then(|b| {
+                    String::from_utf8(b).ok().map(|s| s.trim().to_string())
+                })
+            } else {
+                None
+            }
+        })
+        .filter(|k| !k.is_empty())?;
+    state.users.get_user_by_key(&key, false).await.ok()
+}
+
 fn extract_header_key(parts: &Parts) -> Option<String> {
     let header = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
     let split: Vec<&str> = header.split(' ').collect();

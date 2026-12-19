@@ -18,6 +18,7 @@ pub struct ServerConfig {
     pub port: u16,
     pub listen_ipv4: Option<String>,
     pub base_path: String,
+    pub public_url: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -53,6 +54,7 @@ impl Default for ServerConfig {
             port: 3000,
             listen_ipv4: Some("127.0.0.1".to_string()),
             base_path: "/".to_string(),
+            public_url: "http://localhost:3000".to_string(),
         }
     }
 }
@@ -124,6 +126,34 @@ impl Config {
         crate::utils::parse_go_duration_ms(&cfg.app.heartbeat_max_age)
             .map_err(|e| format!("invalid app.heartbeat_max_age: {}", e))?;
         Ok(cfg)
+    }
+
+    /// Mirrors Go helpers.PublicHostname: hostname of server.public_url,
+    /// else the given fallback.
+    pub fn public_hostname(&self, fallback: &str) -> String {
+        let url = self.server.public_url.trim();
+        if let Some(rest) = url.split("://").nth(1) {
+            let host = rest
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .rsplit('@')
+                .next()
+                .unwrap_or("");
+            let host = host
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c| c == '[' || c == ']');
+            if !host.is_empty() {
+                let bare = host.trim_start_matches('[').trim_end_matches(']');
+                let bare = bare.split(']').next().unwrap_or(bare);
+                if !bare.is_empty() {
+                    return bare.to_string();
+                }
+            }
+        }
+        fallback.to_string()
     }
 
     pub fn listen_ipv4(&self) -> String {

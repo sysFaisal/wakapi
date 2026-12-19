@@ -17,6 +17,7 @@ const SUMMARY_LANGUAGE: i64 = 1;
 const SUMMARY_EDITOR: i64 = 2;
 const SUMMARY_OS: i64 = 3;
 const SUMMARY_MACHINE: i64 = 4;
+const SUMMARY_LABEL: i64 = 5;
 const SUMMARY_BRANCH: i64 = 6;
 const SUMMARY_CATEGORY: i64 = 8;
 
@@ -281,6 +282,284 @@ fn fill_missing(
     fill(branches, "unknown");
     fill(entities, "unknown");
     fill(categories, "unknown");
+}
+
+/// Maps a Go interval alias to its canonical key (models/interval.go).
+/// Returns None for unknown aliases.
+pub fn canonical_interval_key(interval: &str) -> Option<&'static str> {
+    Some(match interval {
+        "today" => "today",
+        "day" | "yesterday" => "day",
+        "24_hours" | "last_24_hours" | "last_day" => "24_hours",
+        "week" => "week",
+        "last_week" => "last_week",
+        "month" => "month",
+        "last_month" => "last_month",
+        "year" => "year",
+        "7_days" | "last_7_days" => "7_days",
+        "Last 7 Days from Yesterday" => "Last 7 Days from Yesterday",
+        "14_days" | "last_14_days" => "14_days",
+        "30_days" | "last_30_days" => "30_days",
+        "6_months" | "last_6_months" => "6_months",
+        "12_months" | "last_12_months" | "last_year" => "12_months",
+        "any" | "all_time" => "any",
+        _ => return None,
+    })
+}
+
+/// Resolves a canonical interval key to (from_ms, to_ms) in the user TZ.
+/// Mirrors Go helpers.ResolveIntervalTZ.
+pub fn resolve_interval_ms(
+    canonical_key: &str,
+    tz: &UserTz,
+    start_of_week: i64,
+) -> (i64, i64) {
+    let now = tz.now_local();
+    let today_date = now.date_naive();
+    let begin_today = tz.midnight(today_date);
+    let weekday = today_date.weekday().num_days_from_sunday() as i64;
+    let diff = (weekday - start_of_week).rem_euclid(7);
+    let begin_week = tz.midnight(today_date - Duration::days(diff));
+    let begin_month =
+        tz.midnight(NaiveDate::from_ymd_opt(today_date.year(), today_date.month(), 1).unwrap());
+    let begin_year = tz.midnight(NaiveDate::from_ymd_opt(today_date.year(), 1, 1).unwrap());
+
+    let (from, to) = match canonical_key {
+        "today" => (begin_today, now),
+        "day" => (begin_today - Duration::days(1), begin_today),
+        "24_hours" => (now - Duration::hours(24), now),
+        "week" => (begin_week, now),
+        "last_week" => (begin_week - Duration::days(7), begin_week),
+        "month" => (begin_month, now),
+        "last_month" => (
+            begin_month.checked_sub_months(Months::new(1)).unwrap(),
+            begin_month,
+        ),
+        "year" => (begin_year, now),
+        "7_days" => (sub_days(tz, now, 7), now),
+        "Last 7 Days from Yesterday" => (
+            tz.midnight(today_date - Duration::days(8)),
+            tz.midnight(today_date - Duration::days(1)),
+        ),
+        "14_days" => (sub_days(tz, now, 14), now),
+        "30_days" => (sub_days(tz, now, 30), now),
+        "6_months" => (now.checked_sub_months(Months::new(6)).unwrap(), now),
+        "12_months" => (now.checked_sub_months(Months::new(12)).unwrap(), now),
+        _ => (
+            tz.to_local(DateTime::<Utc>::from_timestamp(0, 0).unwrap()),
+            now,
+        ),
+    };
+    (from.timestamp_millis(), to.timestamp_millis())
+}
+
+/// Go routes/utils.GetBadgeParams: parses interval + single entity filter
+/// from the request path, enforces ShareDataMaxDays breadth and filter
+/// sharing permission. Err(message) maps to HTTP 403 in the badge handlers.
+pub fn parse_badge_params(
+    req_path: &str,
+    is_same_user: bool,
+    user: &crate::models::User,
+) -> Result<((i64, i64), Filters), &'static str> {
+    // interval:([a-z0-9_]+)
+    let mut interval_key = "30_days";
+    if let Some(pos) = req_path.find("interval:") {
+        let rest = &req_path[pos + "interval:".len()..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+            .collect();
+        if let Some(k) = canonical_interval_key(&name) {
+            interval_key = k;
+        }
+    }
+    let tz = UserTz::from_location(user.location_name());
+    let (range_from, range_to) = resolve_interval_ms(interval_key, &tz, user.start_of_week_day());
+
+    let share_days = user.share_data_max_days.unwrap_or(0);
+    if share_days >= 0 && !is_same_user {
+        let min_start = range_to - share_days * 86_400_000;
+        if range_from < min_start {
+            return Err(crate::routes::api::badge::ERR_TOO_BROAD);
+        }
+    }
+
+    let filters = parse_badge_filters(req_path);
+
+    if !is_same_user {
+        crate::routes::api::badge::check_filter_permissions(&filters, user)?;
+    }
+    Ok(((range_from, range_to), filters))
+}
+
+fn parse_badge_filters(req_path: &str) -> Filters {
+    let mut filters = Filters::default();
+    for (entity, field) in [
+        ("project:", SUMMARY_PROJECT),
+        ("os:", SUMMARY_OS),
+        ("editor:", SUMMARY_EDITOR),
+        ("language:", SUMMARY_LANGUAGE),
+        ("machine:", SUMMARY_MACHINE),
+        ("label:", SUMMARY_LABEL),
+    ] {
+        if let Some(pos) = req_path.find(entity) {
+            let rest = &req_path[pos + entity.len()..];
+            let key: String = rest
+                .chars()
+                .take_while(|c| !matches!(c, ':' | '?' | '&' | '/'))
+                .collect();
+            if key.is_empty() {
+                continue;
+            }
+            match field {
+                SUMMARY_PROJECT => filters.project.push(key),
+                SUMMARY_OS => filters.os.push(key),
+                SUMMARY_EDITOR => filters.editor.push(key),
+                SUMMARY_LANGUAGE => filters.language.push(key),
+                SUMMARY_MACHINE => filters.machine.push(key),
+                SUMMARY_LABEL => filters.label.push(key),
+                _ => {}
+            }
+            break;
+        }
+    }
+    filters
+}
+
+/// LoadUserSummaryByParams equivalent returning total seconds: resolves the
+/// aliased summary (aliases + project labels + SelectFilteredOnly like badge)
+/// and returns TotalTime in seconds.
+pub async fn aliased_total_secs(
+    state: &AppState,
+    user: &crate::models::User,
+    interval: &(i64, i64),
+    filters_in: &Filters,
+) -> Result<i64, AppError> {
+    let mut filters = filters_in.clone();
+    let aliases = state.aliases.get_by_user(&user.id).await?;
+    let project_labels = state
+        .project_labels
+        .get_by_user(&user.id)
+        .await
+        .unwrap_or_default();
+    let all_projects = state
+        .heartbeats
+        .repo()
+        .distinct_projects(&user.id)
+        .await
+        .unwrap_or_default();
+
+    // Aliased(): label -> projects reverse resolution, then alias expansion.
+    if !filters.project_exists() && Filters::exists(&filters.label) {
+        let grouped = state
+            .project_labels
+            .get_by_user_grouped_inverted(&user.id)
+            .await
+            .unwrap_or_default();
+        for l in filters.label.clone() {
+            if let Some(rows) = grouped.get(&l) {
+                for row in rows {
+                    if let Some(pk) = row.project_key.as_deref() {
+                        filters.project.push(pk.to_string());
+                    }
+                }
+            }
+        }
+    }
+    expand_filter_aliases(&mut filters.project, SUMMARY_PROJECT, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.os, SUMMARY_OS, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.language, SUMMARY_LANGUAGE, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.editor, SUMMARY_EDITOR, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.machine, SUMMARY_MACHINE, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.branch, SUMMARY_BRANCH, &aliases, &all_projects);
+    expand_filter_aliases(&mut filters.category, 8, &aliases, &all_projects);
+
+    // SelectFilteredOnly: single-type filters use the fast path in Go
+    // Retrieve (persisted summary + KeepOnly/ApplyFilter when it covers the
+    // range; live recompute otherwise). The Rust retrieve() with filters
+    // always recomputes from durations; totals match Go's filtered result.
+    let data = state
+        .summaries
+        .retrieve(interval.0, interval.1, user, &filters, None)
+        .await?;
+    let canonical_map = &state.config.app.canonical_language_names;
+
+    let mut projects = apply_aliases(data.projects, SUMMARY_PROJECT, &aliases, canonical_map);
+    let mut languages = apply_aliases(data.languages, SUMMARY_LANGUAGE, &aliases, canonical_map);
+    let mut editors = apply_aliases(data.editors, SUMMARY_EDITOR, &aliases, canonical_map);
+    let operating_systems =
+        apply_aliases(data.operating_systems, SUMMARY_OS, &aliases, canonical_map);
+    let mut machines = apply_aliases(data.machines, SUMMARY_MACHINE, &aliases, canonical_map);
+    let mut categories = apply_aliases(data.categories, SUMMARY_CATEGORY, &aliases, canonical_map);
+    let branches = data.branches;
+    let entities = data.entities;
+
+    // withProjectLabels + FillBy(Project, Label) + FillMissing (as in summary route).
+    let project_totals: HashMap<String, i64> = projects
+        .iter()
+        .map(|p| (p.key.clone(), p.total))
+        .collect();
+    let mut label_map: HashMap<String, i64> = HashMap::new();
+    for l in &project_labels {
+        let pk = l.project_key.as_deref().unwrap_or("");
+        let lb = l.label.as_deref().unwrap_or("");
+        if let Some(&total) = project_totals.get(pk) {
+            *label_map.entry(lb.to_string()).or_insert(0) += total;
+        }
+    }
+    let mut labels: Vec<SummaryItem> = label_map
+        .into_iter()
+        .filter(|(_, t)| *t > 0)
+        .map(|(key, total)| SummaryItem { key, total })
+        .collect();
+    let project_total: i64 = projects.iter().map(|i| i.total).sum();
+    let labels_total: i64 = labels.iter().map(|i| i.total).sum();
+    let default_total = project_total - labels_total;
+    if default_total > 0 {
+        if let Some(existing) = labels.iter_mut().find(|i| i.key == "default") {
+            existing.total = default_total;
+        } else {
+            labels.push(SummaryItem {
+                key: "default".to_string(),
+                total: default_total,
+            });
+        }
+    }
+
+    let mut operating_systems = operating_systems;
+    let mut branches = branches;
+    let mut entities = entities;
+    fill_missing(
+        &mut projects,
+        &mut languages,
+        &mut editors,
+        &mut operating_systems,
+        &mut machines,
+        &mut labels,
+        &mut branches,
+        &mut entities,
+        &mut categories,
+    );
+
+    // TotalTime: first present type in Go order (project, language, editor,
+    // os, machine, label, branch, entity, category).
+    for items in [
+        &projects,
+        &languages,
+        &editors,
+        &operating_systems,
+        &machines,
+        &labels,
+        &branches,
+        &entities,
+        &categories,
+    ] {
+        let total: i64 = items.iter().map(|i| i.total).sum();
+        if total != 0 {
+            return Ok(total);
+        }
+    }
+    Ok(0)
 }
 
 pub async fn get(

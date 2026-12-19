@@ -38,6 +38,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Mirrors Go helpers.PublicHostname with the badge default label.
+    pub fn public_hostname(&self) -> String {
+        self.config.public_hostname("wakapi")
+    }
+
     pub fn new(config: Config, pool: SqlitePool) -> Self {
         let user_repo = UserRepository::new(pool.clone());
         let heartbeat_repo = HeartbeatRepository::new(pool.clone());

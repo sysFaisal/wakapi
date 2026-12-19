@@ -34,6 +34,11 @@ impl UserService {
         Err(AppError::Unauthorized)
     }
 
+    /// Mirrors Go UserService.GetUserById (Ok(None) when missing).
+    pub async fn get_user_by_id(&self, id: &str) -> Result<Option<User>, AppError> {
+        self.repo.find_by_id(id).await
+    }
+
     pub async fn set_has_data(&self, user_id: &str) -> Result<(), AppError> {
         self.repo.set_has_data(user_id).await
     }

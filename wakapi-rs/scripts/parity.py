@@ -116,9 +116,11 @@ def seed_db(template_db):
     db.executescript((RS / "migrations" / "0003_durations_summaries.sql").read_text())
     db.executescript((RS / "migrations" / "0004_diagnostics.sql").read_text())
     now_ms = int(time.time() * 1000)
+    # share_data_max_days=-1 (unlimited) so third-party badges pass the
+    # breadth check; sharing flags stay 0 for the 403 filter cases.
     db.execute(
-        "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec) "
-        "VALUES (?, ?, ?, ?, ?, ?, 0, 600)",
+        "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec, share_data_max_days) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0, 600, -1)",
         ("user1", "apikey1", "user1@example.com", "", now_ms, now_ms),
     )
     db.execute("INSERT INTO api_keys (api_key, user_id, read_only, label) VALUES (?, ?, 0, ?)",
@@ -398,6 +400,20 @@ def build_cases():
         ("33a-avatar-known", "GET", "/api/avatar/user1.svg", None, {}, "avatar"),
         ("33b-avatar-unknown", "GET", "/api/avatar/nobody.svg", None, {}, "avatar"),
         ("34-avatar-nosvg", "GET", "/api/avatar/user1", None, {}, "text"),
+        # ---- Fase 3.2: badges ----
+        ("35-badge-svg-valid", "GET", "/api/badge/user1/interval:last_30_days", None, {}, "badge"),
+        ("36-badge-svg-custom", "GET",
+         "/api/badge/user1/interval:today?label=Code+time&color=ff0000", None, {}, "badge"),
+        ("37-badge-svg-unknown-user", "GET", "/api/badge/nope/interval:today", None, {}, "text"),
+        ("38-badge-svg-project-sharing", "GET",
+         "/api/badge/user1/interval:today/project:proj", None, {}, "text"),
+        ("39-badge-svg-self-any", "GET", "/api/badge/user1/interval:any", None, auth, "badge"),
+        ("40-badge-svg-other-any", "GET", "/api/badge/user1/interval:any", None, u2_auth, "badge"),
+        ("44-badge-svg-too-broad", "GET", "/api/badge/user2/interval:any", None, {}, "text"),
+        ("41-shields-valid", "GET", "/api/compat/shields/v1/user1/interval:today", None, {}, "json"),
+        ("42-shields-unknown-user", "GET", "/api/compat/shields/v1/nope/interval:today", None, {}, "text"),
+        ("43-shields-project-sharing", "GET",
+         "/api/compat/shields/v1/user1/interval:today/project:proj", None, {}, "text"),
     ]
 
 
@@ -540,6 +556,16 @@ def compare(go, rs):
                 eq = False
                 detail = f"json parse error: {e}"
                 gsum, rsum = g["body"], r["body"]
+        elif kind == "badge":
+            # SVG geometry differs (ponytail renderer); compare scaffold +
+            # subject/status text contents only.
+            def badge_texts(body):
+                return re.findall(r"<text[^>]*>([^<]*)</text>", body)
+            eq = status_eq and badge_texts(g["body"]) == badge_texts(r["body"]) \
+                and '<svg xmlns="http://www.w3.org/2000/svg"' in g["body"] \
+                and '<svg xmlns="http://www.w3.org/2000/svg"' in r["body"]
+            detail = "" if eq else f"go={badge_texts(g['body'])!r} rust={badge_texts(r['body'])!r} gstatus={g['status']} rstatus={r['status']}"
+            gsum, rsum = (g["status"], badge_texts(g["body"])), (r["status"], badge_texts(r["body"]))
         elif kind == "avatar":
             # Byte-exact avatar art differs (ponytail identicon); compare the
             # svg scaffold only: status, svg root, and the color attribute
