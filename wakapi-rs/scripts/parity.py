@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Fase 0.5 parity harness: Go wakapi vs Rust wakapi-rs (health/heartbeat/summary).
+
+Runs both servers alternately against identical seeded SQLite copies and compares
+status codes and bodies for a fixed request sequence.
+"""
+import base64
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]  # repo root (parent of wakapi-rs)
+RS = ROOT / "wakapi-rs"
+WORK = Path("/tmp/opencode/wakapi-parity")
+PORT = int(os.environ.get("PORT", "3002"))
+BASE = f"http://127.0.0.1:{PORT}"
+TZ = "UTC"
+
+
+def sh(cmd, cwd, env=None, check=True):
+    return subprocess.run(cmd, cwd=cwd, env=env, check=check, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
+def find_go():
+    go = shutil.which("go")
+    if go:
+        return go
+    for cand in ("/usr/local/go/bin/go", "/usr/sbin/go", "/usr/bin/go"):
+        if Path(cand).is_file() and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def build_all():
+    print("[build] cargo build (wakapi-rs)")
+    r = sh(["cargo", "build"], cwd=RS)
+    print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "ok")
+
+    go = find_go()
+    if not go:
+        print("BLOCKER: go binary not found in PATH or /usr/local/go/bin/go", file=sys.stderr)
+        sys.exit(2)
+    print(f"[build] go build ({go}) -> {WORK / 'wakapi-go'}")
+    r = sh([go, "build", "-o", str(WORK / "wakapi-go"), "."], cwd=ROOT)
+    print(r.stdout.strip() or "ok")
+
+
+def generate_go_config(db_path):
+    src = (ROOT / "config.default.yml").read_text()
+    lines = src.splitlines()
+    out = []
+    section = None
+    overrides = {
+        (None, "quick_start"): "true",
+        ("server", "port"): str(PORT),
+        ("server", "listen_ipv6"): "'-'",
+        ("server", "listen_socket"): "'-'",
+        ("server", "public_url"): f"http://localhost:{PORT}",
+        ("db", "name"): str(db_path),
+        ("db", "dialect"): "sqlite3",
+        ("db", "max_conn"): "1",
+        ("app", "warm_caches"): "false",
+        ("app", "leaderboard_enabled"): "false",
+    }
+    for ln in lines:
+        m = re.match(r"^([A-Za-z_][\w]*):", ln)
+        if m and not ln.startswith(" "):
+            section = m.group(1)
+        replaced = False
+        for (sec, key), val in overrides.items():
+            if sec is None and not ln.startswith(" ") and re.match(rf"^{re.escape(key)}:", ln):
+                out.append(f"{key}: {val}")
+                replaced = True
+                break
+            if sec == section and ln.startswith(" ") and re.match(rf"^\s+{re.escape(key)}:", ln):
+                indent = re.match(r"^(\s+)", ln).group(1)
+                out.append(f"{indent}{key}: {val}")
+                replaced = True
+                break
+        if not replaced:
+            out.append(ln)
+    return "\n".join(out) + "\n"
+
+
+def generate_rust_config(db_path):
+    return f"""server:
+  listen_ipv4: 127.0.0.1
+  port: {PORT}
+  base_path: /
+db:
+  name: {db_path}
+  dialect: sqlite3
+  max_conn: 5
+app:
+  heartbeat_max_age: '168h'
+"""
+
+
+def seed_db(template_db):
+    schema = (RS / "migrations" / "0001_init.sql").read_text()
+    db = sqlite3.connect(template_db)
+    db.executescript(schema)
+    now_ms = int(time.time() * 1000)
+    db.execute(
+        "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0, 600)",
+        ("user1", "apikey1", "user1@example.com", "", now_ms, now_ms),
+    )
+    db.execute("INSERT INTO api_keys (api_key, user_id, read_only, label) VALUES (?, ?, 0, ?)",
+               ("apikey2", "user1", "secondary"))
+    db.execute("INSERT INTO api_keys (api_key, user_id, read_only, label) VALUES (?, ?, 1, ?)",
+               ("apiro", "user1", "readonly"))
+    db.commit()
+    db.close()
+
+
+def wait_ready(proc, log_path):
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            print(Path(log_path).read_text()[-4000:], file=sys.stderr)
+            raise RuntimeError(f"server exited early with {proc.returncode}")
+        try:
+            with urllib.request.urlopen(BASE + "/api/health", timeout=0.5) as resp:
+                if resp.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.1)
+    print(Path(log_path).read_text()[-4000:], file=sys.stderr)
+    raise RuntimeError("server did not become ready")
+
+
+def request(method, path, body=None, headers=None):
+    hdrs = dict(headers or {})
+    data = None
+    if body is not None:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(BASE + path, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def build_cases():
+    now = int(time.time())
+    today = datetime.fromtimestamp(now, tz=timezone.utc).date()
+    single = {
+        "entity": "/tmp/a.go", "type": "file", "project": "proj", "branch": "main",
+        "language": "Go", "editor": "vscode", "operating_system": "Linux",
+        "machine": "box", "category": "coding", "is_write": True, "time": now - 60,
+    }
+    valid_a = {
+        "entity": "/tmp/a.go", "type": "file", "project": "proj", "branch": "main",
+        "language": "Go", "editor": "vscode", "operating_system": "Linux",
+        "machine": "box", "category": "coding", "is_write": True, "time": now - 120,
+    }
+    valid_b = {
+        "entity": "/tmp/b.rs", "type": "file", "project": "proj2", "branch": "dev",
+        "language": "Rust", "editor": "vscode", "operating_system": "Linux",
+        "machine": "box", "category": "coding", "is_write": True, "time": now - 60,
+    }
+    no_entity = {
+        "type": "file", "project": "proj", "branch": "main",
+        "language": "Go", "editor": "vscode", "operating_system": "Linux",
+        "machine": "box", "category": "coding", "time": now - 30,
+    }
+    outdated = {
+        "entity": "/tmp/old.go", "type": "file", "project": "proj",
+        "language": "Go", "time": now - 30 * 86400,
+    }
+    b64 = base64.b64encode(b"apikey1").decode()
+    auth = {"Authorization": f"Basic {b64}"}
+    ro_b64 = base64.b64encode(b"apiro").decode()
+    ro_auth = {"Authorization": f"Basic {ro_b64}"}
+
+    return [
+        ("01-health-json", "GET", "/api/health", None,
+         {"Content-Type": "application/json"}, "json"),
+        ("02-health-plain", "GET", "/api/health", None, {}, "text"),
+        ("03-heartbeat-no-auth", "POST", "/api/heartbeat", single, {}, "text"),
+        ("04-heartbeat-single", "POST", "/api/heartbeat", single, auth, "json"),
+        ("05-heartbeat-bulk", "POST", "/api/heartbeats",
+         [valid_a, valid_b, no_entity, outdated], auth, "json"),
+        ("06a-all-invalid", "POST", "/api/heartbeats", [{}, {"entity": "/tmp/x"}], auth, "text"),
+        ("06b-all-outdated", "POST", "/api/heartbeats", [outdated], auth, "text"),
+        ("06c-mixed-invalid-outdated", "POST", "/api/heartbeats",
+         [{}, outdated], auth, "text"),
+        ("06d-malformed-json", "POST", "/api/heartbeat", b"{not json", auth, "text-noise"),
+        ("07-heartbeat-readonly-key", "POST", "/api/heartbeat", single, ro_auth, "text"),
+        ("08-heartbeat-query-key", "POST", f"/api/heartbeat?api_key=apikey1", single, {}, "json"),
+        ("09-summary-today", "GET", "/api/summary?interval=today", None, auth, "summary"),
+        ("10-summary-week-recompute", "GET",
+         "/api/summary?interval=week&recompute=true", None, auth, "summary"),
+        ("11-summary-invalid-interval", "GET", "/api/summary?interval=invalid",
+         None, auth, "summary"),
+        ("12-summary-missing-range", "GET", "/api/summary", None, auth, "text"),
+        ("13-summary-from-to", "GET",
+         f"/api/summary?from={(today).isoformat()}&to={(today + __import__('datetime').timedelta(days=1)).isoformat()}",
+         None, auth, "summary"),
+        ("14-summary-readonly-key", "GET", "/api/summary?interval=today", None, ro_auth, "summary"),
+        ("15a-summary-yesterday", "GET", "/api/summary?interval=yesterday", None, auth, "summary"),
+        ("15b-summary-month", "GET", "/api/summary?interval=month", None, auth, "summary"),
+        ("15c-summary-year", "GET", "/api/summary?interval=year", None, auth, "summary"),
+        ("15d-summary-last_7_days", "GET", "/api/summary?interval=last_7_days", None, auth, "summary"),
+        ("15e-summary-any", "GET", "/api/summary?interval=any", None, auth, "summary"),
+    ]
+
+
+def run_server(side, template_db, cases):
+    work = WORK
+    db_path = work / f"{side}.db"
+    shutil.copyfile(template_db, db_path)
+    env = os.environ.copy()
+    env["TZ"] = TZ
+    log_path = work / f"{side}.log"
+    if side == "go":
+        cfg = work / "config-go.yml"
+        cfg.write_text(generate_go_config(db_path))
+        cmd = [str(work / "wakapi-go"), "--config", str(cfg)]
+        cwd = ROOT
+    else:
+        cfg = work / "config-rust.yml"
+        cfg.write_text(generate_rust_config(db_path))
+        cmd = [str(RS / "target" / "debug" / "wakapi-rs"), "--config", str(cfg)]
+        cwd = RS
+    log = open(log_path, "wb")
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    try:
+        wait_ready(proc, log_path)
+        results = {}
+        for name, method, path, body, headers, kind in cases:
+            status, raw = request(method, path, body, headers)
+            results[name] = {"status": status, "body": raw.decode("utf-8", "replace"), "kind": kind}
+            if name.startswith("05-"):
+                time.sleep(0.4)  # let Go background duration regeneration settle
+        return results
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        log.close()
+        # wait for port release
+        for _ in range(50):
+            s = socket.socket()
+            try:
+                s.bind(("127.0.0.1", PORT))
+                s.close()
+                break
+            except OSError:
+                s.close()
+                time.sleep(0.05)
+
+
+def parse_rfc3339(s):
+    if not isinstance(s, str):
+        return None
+    try:
+        v = s.replace("Z", "+00:00")
+        # Python 3.11 handles fractional; normalize offset
+        dt = datetime.fromisoformat(v)
+        return dt
+    except ValueError:
+        return None
+
+
+def normalize_summary(obj):
+    # Only from/to are compared with a clock-drift tolerance in summary_eq;
+    # list contents and order are compared as-is.
+    return obj
+
+
+def summary_eq(go_obj, rs_obj):
+    """Compare summaries; from/to timestamps may differ by <=3s (clock drift between runs)."""
+    g = normalize_summary(go_obj)
+    r = normalize_summary(rs_obj)
+    details = []
+    keys = set(g) | set(r)
+    for k in sorted(keys):
+        if k in ("from", "to"):
+            if (k in g) != (k in r):
+                details.append(f"{k}: presence mismatch")
+                continue
+            gt, rt = parse_rfc3339(g.get(k)), parse_rfc3339(r.get(k))
+            if gt is not None and rt is not None:
+                diff = abs((gt - rt).total_seconds())
+                if diff > 3.0:
+                    details.append(f"{k}: go={g[k]} rust={r[k]} diff={diff:.1f}s")
+            elif g.get(k) != r.get(k):
+                details.append(f"{k}: go={g[k]!r} rust={r.get(k)!r}")
+            continue
+        if g.get(k) != r.get(k):
+            details.append(f"{k}: go={g.get(k)!r} rust={r.get(k)!r}")
+    return (not details), details, g, r
+
+
+def normalize_noise(kind, body):
+    if kind == "text-noise":
+        # Go encoding/json vs serde_json decoder error text differs; both indicate malformed JSON.
+        low = body.lower()
+        if any(s in low for s in ("invalid character", "unexpected end", "cannot unmarshal",
+                                  "invalid json", "expected value", "eof while parsing",
+                                  "trailing characters", "key must be a string",
+                                  "expected `:`", "expected `,`")):
+            return "<json-decode-error>"
+    return body
+
+
+def compare(go, rs):
+    rows = []
+    ok = True
+    for name in go:
+        g, r = go[name], rs[name]
+        kind = g["kind"]
+        status_eq = g["status"] == r["status"]
+        if kind in ("json",):
+            try:
+                go_obj = json.loads(g["body"])
+                rs_obj = json.loads(r["body"])
+                eq = status_eq and go_obj == rs_obj
+                detail = "" if eq else f"go={go_obj!r} rust={rs_obj!r}"
+                gsum, rsum = go_obj, rs_obj
+            except Exception as e:
+                eq = False
+                detail = f"json parse error: {e}"
+                gsum, rsum = g["body"], r["body"]
+        elif kind == "summary":
+            try:
+                go_obj = json.loads(g["body"])
+                rs_obj = json.loads(r["body"])
+                eqj, details, gsum, rsum = summary_eq(go_obj, rs_obj)
+                eq = status_eq and eqj
+                detail = "; ".join(details)
+                gsum, rsum = normalize_summary(go_obj), normalize_summary(rs_obj)
+            except Exception as e:
+                eq = False
+                detail = f"json parse error: {e}"
+                gsum, rsum = g["body"], r["body"]
+        else:
+            gb = normalize_noise(kind, g["body"])
+            rb = normalize_noise(kind, r["body"])
+            eq = status_eq and gb == rb
+            detail = "" if eq else f"go status={g['status']} body={g['body']!r} | rust status={r['status']} body={r['body']!r}"
+            gsum, rsum = (g["status"], gb), (r["status"], rb)
+        if not eq:
+            ok = False
+            rows.append((name, "FAIL", detail, gsum, rsum))
+        else:
+            note = ""
+            if kind == "text-noise" and g["body"] != r["body"]:
+                note = "PASS (normalized JSON decode-error text, known-noise)"
+            elif kind == "summary":
+                note = "PASS"
+            rows.append((name, note or "PASS", "", gsum, rsum))
+    return ok, rows
+
+
+def main():
+    WORK.mkdir(parents=True, exist_ok=True)
+    build_all()
+    template = WORK / "template.db"
+    if template.exists():
+        template.unlink()
+    seed_db(template)
+    cases = build_cases()
+    print(f"[run] port={PORT} cases={len(cases)}")
+    go = run_server("go", template, cases)
+    rust = run_server("rust", template, cases)
+    ok, rows = compare(go, rust)
+    (WORK / "results-go.json").write_text(json.dumps(go, indent=2))
+    (WORK / "results-rust.json").write_text(json.dumps(rust, indent=2))
+    print()
+    for name, verdict, detail, gsum, rsum in rows:
+        print(f"{verdict:8} {name}")
+        if verdict == "FAIL":
+            print(f"         {detail[:2000]}")
+        if name.startswith(("09-", "10-", "14-", "15")):
+            print(f"         GO:   {json.dumps(gsum, ensure_ascii=False)}")
+            print(f"         RUST: {json.dumps(rsum, ensure_ascii=False)}")
+    print()
+    print("RESULT:", "ALL PASS" if ok else "MISMATCHES FOUND")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

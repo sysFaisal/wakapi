@@ -1,4 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
@@ -107,17 +108,17 @@ pub struct HeartbeatInput {
 impl HeartbeatInput {
     /// Validate and convert to a persisted heartbeat.
     /// Returns Err(message) for invalid/outdated items (per-item result in API).
+    /// Mirrors Go routes/api/heartbeat.go: OS/editor/AI model are taken from the
+    /// User-Agent header (or item user_agent) rather than the payload fields.
     pub fn into_heartbeat(
         self,
         user_id: &str,
-        user_agent_fallback: &str,
+        user_agent_header: &str,
+        machine_header: &str,
         max_age_ms: i64,
         now_ms: i64,
     ) -> Result<Heartbeat, String> {
         let entity = self.entity.unwrap_or_default();
-        if entity.trim().is_empty() {
-            return Err("invalid heartbeat object".to_string());
-        }
         let time = match self.time {
             Some(v) => parse_custom_time(&v).ok_or_else(|| "invalid heartbeat object".to_string())?,
             None => return Err("invalid heartbeat object".to_string()),
@@ -145,16 +146,34 @@ impl HeartbeatInput {
         let project = clear(self.project);
         let branch = clear(self.branch);
         let language = clear(self.language);
-        let user_agent = match self.user_agent {
-            Some(ua) if !ua.is_empty() => Some(ua),
-            _ => {
-                if user_agent_fallback.is_empty() {
-                    None
-                } else {
-                    Some(user_agent_fallback.to_string())
-                }
-            }
+        let user_agent = match self.user_agent.as_deref() {
+            Some(ua) if !ua.is_empty() => ua.to_string(),
+            _ => user_agent_header.to_string(),
         };
+
+        let parsed_header = crate::utils::parse_user_agent(user_agent_header);
+        let mut op_sys = parsed_header.os;
+        let mut editor = parsed_header.editor;
+        let mut ai_model = parsed_header.ai_model;
+        if let Some(ua) = self.user_agent.as_deref().filter(|s| !s.is_empty()) {
+            let local = crate::utils::parse_user_agent(ua);
+            if !local.os.is_empty() {
+                op_sys = local.os;
+            }
+            if !local.editor.is_empty() {
+                editor = local.editor;
+            }
+            if !local.ai_model.is_empty() {
+                ai_model = local.ai_model;
+            }
+        }
+        if let Some(m) = self.ai_model.as_deref().filter(|s| !s.is_empty()) {
+            ai_model = m.to_string();
+        }
+        let machine = self
+            .machine
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| machine_header.to_string());
 
         let mut hb = Heartbeat {
             id: 0,
@@ -166,11 +185,11 @@ impl HeartbeatInput {
             branch,
             language,
             is_write: self.is_write,
-            editor: self.editor,
-            ai_model: self.ai_model,
-            operating_system: self.operating_system,
-            machine: self.machine,
-            user_agent,
+            editor: if editor.is_empty() { None } else { Some(editor) },
+            ai_model: if ai_model.is_empty() { None } else { Some(ai_model) },
+            operating_system: if op_sys.is_empty() { None } else { Some(op_sys) },
+            machine: if machine.is_empty() { None } else { Some(machine) },
+            user_agent: if user_agent.is_empty() { None } else { Some(user_agent) },
             time,
             hash: None,
             origin: None,
@@ -192,6 +211,35 @@ impl HeartbeatInput {
         };
         hb.hash = Some(compute_hash(&hb));
         Ok(hb)
+    }
+}
+
+impl Heartbeat {
+    /// Mirrors Go `Heartbeat.Sanitize` (canonical names + default category).
+    pub fn sanitize(&mut self, canonical_language_names: &HashMap<String, String>) {
+        let canon = |v: &Option<String>, map: &HashMap<String, String>| -> Option<String> {
+            match v {
+                Some(s) if !s.is_empty() => Some(crate::utils::canonical_language(s, map)),
+                Some(s) => Some(s.clone()),
+                None => None,
+            }
+        };
+        let empty = HashMap::new();
+        self.operating_system = canon(&self.operating_system, &empty);
+        self.editor = canon(&self.editor, &empty);
+        self.language = canon(&self.language, canonical_language_names);
+        self.ai_model = canon(&self.ai_model, &empty);
+        let cat_empty = self.category.as_deref().map(|s| s.is_empty()).unwrap_or(true);
+        if cat_empty {
+            let ty = self.r#type.as_deref();
+            if matches!(ty, Some("domain") | Some("url")) {
+                self.category = Some("browsing".to_string());
+            } else if ty == Some("file")
+                && self.language.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+            {
+                self.category = Some("coding".to_string());
+            }
+        }
     }
 }
 
@@ -242,7 +290,7 @@ pub struct Summary {
     pub operating_systems: Vec<SummaryItem>,
     pub machines: Vec<SummaryItem>,
     pub labels: Vec<SummaryItem>,
-    pub branches: Vec<SummaryItem>,
-    pub entities: Vec<SummaryItem>,
+    pub branches: Option<Vec<SummaryItem>>,
+    pub entities: Option<Vec<SummaryItem>>,
     pub categories: Vec<SummaryItem>,
 }

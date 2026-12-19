@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -30,6 +31,7 @@ pub struct DbConfig {
 #[serde(default)]
 pub struct AppConfig {
     pub heartbeat_max_age: String,
+    pub canonical_language_names: HashMap<String, String>,
 }
 
 impl Default for Config {
@@ -66,6 +68,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             heartbeat_max_age: "168h".to_string(),
+            canonical_language_names: HashMap::new(),
         }
     }
 }

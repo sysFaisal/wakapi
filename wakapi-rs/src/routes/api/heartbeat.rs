@@ -39,6 +39,11 @@ pub async fn post(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let machine_header = headers
+        .get("x-machine-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
 
     let max_age_ms = parse_go_duration_ms(&state.config.app.heartbeat_max_age)
         .map_err(AppError::Internal)?;
@@ -46,19 +51,34 @@ pub async fn post(
 
     let mut responses: Vec<Value> = Vec::with_capacity(items.len());
     let mut valid = Vec::new();
+    let mut has_invalid = false;
+    let mut has_outdated = false;
 
     for item in items {
         match serde_json::from_value::<HeartbeatInput>(item) {
-            Ok(input) => match input.into_heartbeat(&user.id, &user_agent_header, max_age_ms, now) {
-                Ok(hb) => {
+            Ok(input) => match input.into_heartbeat(
+                &user.id,
+                &user_agent_header,
+                &machine_header,
+                max_age_ms,
+                now,
+            ) {
+                Ok(mut hb) => {
+                    hb.sanitize(&state.config.app.canonical_language_names);
                     valid.push(hb);
                     responses.push(json!([{"data": null, "error": null}, 201]));
                 }
                 Err(msg) => {
+                    if msg.starts_with("outdated heartbeat object") {
+                        has_outdated = true;
+                    } else {
+                        has_invalid = true;
+                    }
                     responses.push(json!([{"data": null, "error": msg}, 400]));
                 }
             },
             Err(_) => {
+                has_invalid = true;
                 responses.push(json!([{"data": null, "error": "invalid heartbeat object"}, 400]));
             }
         }
@@ -75,9 +95,22 @@ pub async fn post(
         .iter()
         .all(|r| r.get(1).and_then(|s| s.as_i64()) != Some(201));
     if all_invalid {
-        return Err(AppError::BadRequest(
-            "no valid heartbeat object given".to_string(),
-        ));
+        let hint = format!(
+            "(older than server's heartbeat_max_age setting of {} hours)",
+            max_age_ms / 3_600_000
+        );
+        let msg = match (has_invalid, has_outdated) {
+            (true, true) => format!(
+                "no valid heartbeat object given, some are invalid and some are outdated {}",
+                hint
+            ),
+            (false, true) => format!(
+                "no valid heartbeat object given, all are outdated {}",
+                hint
+            ),
+            _ => "no valid heartbeat object given (invalid input)".to_string(),
+        };
+        return Err(AppError::BadRequest(msg));
     }
 
     Ok((
