@@ -46,4 +46,31 @@ impl UserService {
     pub async fn get_all(&self) -> Result<Vec<User>, AppError> {
         self.repo.get_all().await
     }
+
+    /// Mirrors Go UserService.Count.
+    pub async fn count(&self) -> Result<i64, AppError> {
+        self.repo.count().await
+    }
+
+    /// Mirrors Go UserService.GetActive with `exact=false`:
+    /// `minDate = now - inactive_days` days, truncated to begin of hour
+    /// in server-local time (Go `datetime.BeginOfHour` uses the local zone).
+    pub async fn get_active(&self, inactive_days: i64) -> Result<Vec<User>, AppError> {
+        use chrono::{Duration as ChronoDuration, TimeZone, Timelike, Utc};
+        let min_local_naive =
+            (Utc::now() - ChronoDuration::days(inactive_days)).naive_utc();
+        // BeginOfHour in Local: convert instant to local, truncate, back.
+        let utc = chrono::DateTime::<Utc>::from_naive_utc_and_offset(min_local_naive, Utc);
+        let local = utc.with_timezone(&chrono::Local);
+        let begin = local
+            .date_naive()
+            .and_hms_opt(local.hour(), 0, 0)
+            .unwrap();
+        let begin_local = chrono::Local
+            .from_local_datetime(&begin)
+            .earliest()
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(utc.timestamp_millis());
+        self.repo.get_by_last_active_after(begin_local).await
+    }
 }

@@ -83,6 +83,44 @@ impl UserRepository {
         Ok(user)
     }
 
+    /// Mirrors Go UserRepository.Count.
+    pub async fn count(&self) -> Result<i64, AppError> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n)
+    }
+
+    /// Mirrors Go UserRepository.GetByLastActiveAfter (users whose latest
+    /// heartbeat time is >= min_ms). Go loads the full user rows via GetByIds.
+    pub async fn get_by_last_active_after(
+        &self,
+        min_ms: i64,
+    ) -> Result<Vec<User>, AppError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT user_id FROM (\
+                 SELECT user_id, MAX(time) AS mt FROM heartbeats GROUP BY user_id \
+             ) WHERE mt >= ?",
+        )
+        .bind(min_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        // ponytail: placeholders are internal constants; values are bound.
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM users WHERE id IN ({}) ORDER BY id ASC",
+            placeholders
+        ));
+        let mut q = sqlx::query_as::<_, User>(sql);
+        for id in &ids {
+            q = q.bind(id.clone());
+        }
+        Ok(q.fetch_all(&self.pool).await?)
+    }
+
     pub async fn get_all(&self) -> Result<Vec<User>, AppError> {
         let rows = sqlx::query_as::<_, User>("SELECT * FROM users ORDER BY id ASC")
             .fetch_all(&self.pool)

@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod avatar;
 pub mod badge;
 pub mod compat_extra;
@@ -5,6 +6,7 @@ pub mod compat_wakatime;
 pub mod diagnostics;
 pub mod health;
 pub mod heartbeat;
+pub mod metrics;
 pub mod root;
 pub mod summary;
 
@@ -93,4 +95,8 @@ pub fn router() -> Router<AppState> {
             get(compat_extra::get_user_agents),
         )
         .route("/compat/wakatime/v1/leaders", get(compat_extra::get_leaders))
+        // Fase 3.5: activity chart + metrics
+        .route("/activity/chart/{userWithExt}", get(activity::get_activity_chart))
+        .route("/metrics", get(metrics::get_metrics))
+        .route("/metrics/", get(metrics::get_metrics))
 }

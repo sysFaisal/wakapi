@@ -230,6 +230,44 @@ impl HeartbeatRepository {
         Ok(rows)
     }
 
+    /// Mirrors Go HeartbeatRepository.Count (exact COUNT on SQLite).
+    pub async fn count(&self) -> Result<i64, AppError> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n)
+    }
+
+    /// Mirrors Go HeartbeatRepository.CountByUser.
+    pub async fn count_by_user(&self, user_id: &str) -> Result<i64, AppError> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n)
+    }
+
+    /// Mirrors Go HeartbeatRepository.CountByUsers (group counts for the
+    /// given users; users without heartbeats are omitted, as in Go Find).
+    pub async fn count_by_users(&self, user_ids: &[String]) -> Result<Vec<(String, i64)>, AppError> {
+        if user_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; user_ids.len()].join(",");
+        // ponytail: placeholders are internal constants (one per user id);
+        // every value is bound, so AssertSqlSafe is just the escape hatch.
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT user_id, COUNT(id) FROM heartbeats \
+             WHERE user_id IN ({}) GROUP BY user_id",
+            placeholders
+        ));
+        let mut q = sqlx::query_as::<_, (String, i64)>(sql);
+        for uid in user_ids {
+            q = q.bind(uid.clone());
+        }
+        Ok(q.fetch_all(&self.pool).await?)
+    }
+
     pub async fn get_first_all(&self) -> Result<Vec<(String, i64)>, AppError> {
         let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
             "SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id",

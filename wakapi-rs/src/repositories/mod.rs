@@ -5,6 +5,7 @@ pub mod heartbeat;
 pub mod key_value;
 pub mod leaderboard;
 pub mod language_mapping;
+pub mod metrics;
 pub mod project_label;
 pub mod summary;
 pub mod user;

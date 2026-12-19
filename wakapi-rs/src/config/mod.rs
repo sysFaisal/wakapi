@@ -10,6 +10,8 @@ pub struct Config {
     pub server: ServerConfig,
     pub db: DbConfig,
     pub app: AppConfig,
+    #[serde(default)]
+    pub security: SecurityConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,6 +43,19 @@ pub struct AppConfig {
     pub leaderboard_require_auth: bool,
     pub date_format: String,
     pub datetime_format: String,
+    pub inactive_days: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    pub expose_metrics: bool,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self { expose_metrics: false }
+    }
 }
 
 impl Default for Config {
@@ -50,6 +65,7 @@ impl Default for Config {
             server: ServerConfig::default(),
             db: DbConfig::default(),
             app: AppConfig::default(),
+            security: SecurityConfig::default(),
         }
     }
 }
@@ -113,6 +129,7 @@ impl Default for AppConfig {
             leaderboard_require_auth: false,
             date_format: "Mon, 02 Jan 2006".to_string(),
             datetime_format: "Mon, 02 Jan 2006 15:04".to_string(),
+            inactive_days: 7,
         }
     }
 }

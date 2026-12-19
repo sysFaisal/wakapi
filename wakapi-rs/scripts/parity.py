@@ -73,6 +73,7 @@ def generate_go_config(db_path):
         ("db", "max_conn"): "1",
         ("app", "warm_caches"): "false",
         ("app", "leaderboard_enabled"): "true",
+        ("security", "expose_metrics"): "true" if os.environ.get("PARITY_EXPOSE_METRICS") == "1" else "false",
     }
     for ln in lines:
         m = re.match(r"^([A-Za-z_][\w]*):", ln)
@@ -94,6 +95,10 @@ def generate_go_config(db_path):
     return "\n".join(out) + "\n"
 
 
+import os as _os_mod
+_EXPOSE = _os_mod.environ.get("PARITY_EXPOSE_METRICS", "0") == "1"
+
+
 def generate_rust_config(db_path):
     return f"""quick_start: true
 server:
@@ -107,6 +112,8 @@ db:
   max_conn: 5
 app:
   heartbeat_max_age: '168h'
+security:
+  expose_metrics: {'true' if _EXPOSE else 'false'}
 """
 
 
@@ -121,8 +128,8 @@ def seed_db(template_db):
     # share_data_max_days=-1 (unlimited) so third-party badges pass the
     # breadth check; sharing flags stay 0 for the 403 filter cases.
     db.execute(
-        "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec, share_data_max_days) "
-        "VALUES (?, ?, ?, ?, ?, ?, 0, 600, -1)",
+        "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec, share_data_max_days, share_activity_chart) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0, 600, -1, 1)",
         ("user1", "apikey1", "user1@example.com", "", now_ms, now_ms),
     )
     db.execute("INSERT INTO api_keys (api_key, user_id, read_only, label) VALUES (?, ?, 0, ?)",
@@ -529,6 +536,26 @@ def build_cases():
          "/api/compat/wakatime/v1/leaders?language=go", None, auth, "json-drift"),
         ("83-waka-leaders-page2", "GET",
          "/api/compat/wakatime/v1/leaders?page=2&page_size=1", None, {}, "json-drift"),
+        # Fase 3.5: activity chart
+        ("84-activity-self", "GET",
+         "/api/activity/chart/user1.svg", None, auth, "activity"),
+        ("85-activity-noauth", "GET",
+         "/api/activity/chart/user1.svg", None, {}, "activity"),
+        ("86-activity-nosvg", "GET",
+         "/api/activity/chart/user1", None, auth, "text"),
+        ("87-activity-unknown", "GET",
+         "/api/activity/chart/nope.svg", None, auth, "text"),
+        ("88-activity-dark-noattr", "GET",
+         "/api/activity/chart/user1.svg?dark=true&noattr=true", None, auth, "activity"),
+        ("89-activity-dark-false-noattr-false", "GET",
+         "/api/activity/chart/user1.svg?dark=false&noattr=false", None, auth, "activity"),
+        # Fase 3.5: metrics (expose false -> 404; expose true -> filtered kind)
+        ("90-metrics-off", "GET",
+         "/api/metrics", None, auth, "metrics"),
+        ("91-metrics-auth", "GET",
+         "/api/metrics", None, auth, "metrics"),
+        ("92-metrics-noauth", "GET",
+         "/api/metrics", None, {}, "metrics"),
     ]
 
 
@@ -764,6 +791,70 @@ def compare(go, rs):
                 and r["body"].startswith("<svg xmlns='http://www.w3.org/2000/svg'")
             detail = "" if eq else f"go={g['body'][:120]!r} rust={r['body'][:120]!r}"
             gsum, rsum = g["body"][:80], r["body"][:80]
+        elif kind == "activity":
+            # Compare status, header range text, and per-rect (title, fill)
+            # in document order; byte-exact SVG layout is not required.
+            def activity_parts(body):
+                titles = re.findall(r"<title>([^<]*)</title>", body)
+                rects = re.findall(r'<rect[^>]*/>', body)
+                fills = []
+                for rect in rects:
+                    m = re.search(r'fill:\s*(#[0-9A-Fa-f]+)', rect) or re.search(r'fill="(#[0-9A-Fa-f]+)"', rect)
+                    fills.append(m.group(1) if m else None)
+                range_text = (titles[0] if titles else None)
+                cell_titles = titles[1:] if len(titles) > 1 else titles
+                has_image = "<image" in body
+                return (range_text, cell_titles, fills, has_image)
+            gp, rp = activity_parts(g["body"]), activity_parts(r["body"])
+            # Range text is now-derived (resolved at two different instants);
+            # compare only its shape, fills/titles/image must match exactly.
+            def activity_shape(p):
+                rt = p[0]
+                shape_ok = (rt is None and p[1] == []) or (
+                    rt is not None and " to " in rt and rt.count(", ") >= 2)
+                return shape_ok
+            eq = status_eq and activity_shape(gp) == activity_shape(rp) \
+                and gp[1] == rp[1] and gp[2] == rp[2] and gp[3] == rp[3]
+            detail = "" if eq else f"go={gp!r} rust={rp!r} gstatus={g['status']} rstatus={r['status']}"
+            gsum, rsum = (g["status"], gp), (r["status"], rp)
+        elif kind == "metrics":
+            # Runtime + queue metrics are nondeterministic in Go (goroutine
+            # count, mem stats, queue finished counters move between runs);
+            # compare only the deterministic user/db rows.
+            nondet = ("goroutines_total", "mem_alloc", "mem_sys", "mem_heap_sys",
+                      "mem_heap_idle", "mem_heap_released", "mem_heap_inuse",
+                      "mem_stack_sys", "mem_stack_inuse", "paused_total",
+                      "num_gc_total", "queue_jobs_enqueued", "queue_jobs_total_finished")
+            def metric_rows(body):
+                rows = []
+                for line in body.splitlines():
+                    if line.startswith("#"):
+                        continue
+                    if not line.strip():
+                        continue
+                    name = line.split("{")[0].split(" ")[0]
+                    if any(name.endswith("_" + n) or name == "wakatime_" + n for n in nondet):
+                        continue
+                    rows.append(line)
+                return rows
+            grow, rrow = metric_rows(g["body"]), metric_rows(r["body"])
+            # db_total_bytes legitimately differs (separate DB files per side);
+            # compare its presence, not its value.
+            def scrub_db(rows):
+                out = []
+                for line in rows:
+                    if line.startswith("wakatime_db_total_bytes"):
+                        out.append("wakatime_db_total_bytes <n>")
+                    else:
+                        out.append(line)
+                # Go sort.Sort is unstable for equal metric names, so rows
+                # sharing a name may arrive in any order; sort before compare.
+                return sorted(out)
+            eq = status_eq and scrub_db(grow) == scrub_db(rrow) \
+                and (("wakatime_db_total_bytes" in " ".join(grow)) ==
+                     ("wakatime_db_total_bytes" in " ".join(rrow)))
+            detail = "" if eq else f"go={scrub_db(grow)!r} rust={scrub_db(rrow)!r} gstatus={g['status']} rstatus={r['status']}"
+            gsum, rsum = (g["status"], scrub_db(grow)), (r["status"], scrub_db(rrow))
         else:
             gb = normalize_noise(kind, g["body"])
             rb = normalize_noise(kind, r["body"])
