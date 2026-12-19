@@ -1,4 +1,4 @@
-# wakapi-rs (Fase 3)
+# wakapi-rs (Fase 4)
 
 Port awal Wakapi dari Go ke Rust dengan stack Axum + sqlx (SQLite) + Tokio.
 
@@ -74,6 +74,36 @@ Konfigurasi Fase 3.5: `security.expose_metrics` (default `false`), `app.inactive
 
 Known-gap Fase 3.5: cabang 403 activity (`share_activity_chart=false`) tidak terjangkau di parity Go vs Rust karena migrasi Go `20241220-share_activity_chart_flag` menyetel flag semua user seed menjadi 1 saat startup (Rust tanpa migrasi itu). Parity seed menyetel flag `user1=1` eksplisit agar happy-path (200) terbandingkan.
 
+### Fase 4.1 (session cookie auth)
+
+- Cookie `wakapi_auth` memakai format `gorilla/securecookie` Go: HMAC-SHA256 lalu AES-256-CTR, key diturunkan dengan HKDF-SHA256 dari `security.cookie_key`. Cookie yang diterbitkan Go diterima Rust dan sebaliknya (`scripts/parity.py` membangun cookie dengan `src/bin/cookiegen.rs`).
+- Middleware `WebUser` (cookie saja) untuk route web; `AuthUser` (cookie, API key Basic/Bearer/`?api_key=`) untuk route API. Binding cookie memakai `sha256(password_hash)` dan dibandingkan constant-time; cookie kedaluwarsa/berubah password/`disabled` ditolak.
+- `security.cookie_max_age` (default `172800` detik, fallback 2 jam bila <= 0). Cookie diperbarui hanya saat sisa umur melewati ambang refresh Go.
+
+### Fase 4.2 (setup / signup / login / logout)
+
+- `GET /setup`, `POST /setup`, `GET|POST /login`, `GET|POST /signup`, `POST /logout` (`/logout/` juga).
+- Hash password Argon2id format PHC `$argon2id$v=19$m=65536,t=1,p=N$...`: salt 16 byte, key 32 byte, pepper = `strings.TrimSpace(plain) + security.password_salt` (kompatibel `utils.HashArgon2Id` Go). Verifikasi juga menerima hash bcrypt lama.
+- Rate limit in-memory fixed window per IP: signup (`security.signup_max_rate`, default `5/1h`), login (`security.login_max_rate`, default `10/1m`). Melebihi batas → `429` body `Too Many Requests\n`. IP diambil dari `X-Real-IP`, lalu `X-Forwarded-For`, fallback `local` (ponytail: tanpa Redis/distributed counter seperti Go).
+- Error form (`decode` gorilla/schema) → `400 missing parameters`; field tak dikenal juga ditolak. `security.disable_local_auth` mematikan login lokal.
+- Redirect sukses/gagal memakai target yang sama persis dengan Go (termasuk target 404, mis. `/settings`), dan target kosong dinormalisasi ke `/`.
+- Known-gap: `POST /setup` adalah ekstensi Rust (guard user pertama) karena Go hanya punya `GET /setup`; signup user pertama via `POST /signup` (`numUsers == 0` → `is_admin`). Tidak dipakai parity.
+
+### Fase 4.3 (captcha)
+
+- `GET /captcha/{id}.png` — PNG captcha 6 digit (`utils/captcha.rs`, renderer sendiri: truecolor, font 5x7, noise titik + garis sinus; bukan byte-identik dengan Go).
+- Memory store dengan expiry, id 20 karakter alfanumerik, `VerifyString` menghapus id setelah dipakai, cleanup setelah >100 insert dan umur >10 menit (meniru Go).
+- `signup_captcha=true` mewajibkan `captcha_id` + `captcha` valid pada signup; salah/kosong → `400`.
+- `/captcha/{id}.png` tak dikenal → `200` body kosong dengan header cache (Go mengabaikan error `WriteImage`); hanya akhiran `.png` yang di-route.
+
+### Fase 4.4 (settings backend)
+
+- `GET /settings` (body minimal; template UI menyusul di Fase 5).
+- `POST /settings` dengan `action`: `update_user`, `change_password`, `reset_apikey`, `add_api_key`, `delete_api_key`, `add_alias`, `delete_alias`, `add_label`, `delete_label`, `add_mapping`, `delete_mapping`. Action tak dikenal → `400 unknown action requests`.
+- Autentikasi cookie saja (`WebUser`); tanpa auth → `302` ke `/` dengan flash `unauthorized` (bukan 401). Response settings tidak membawa `Set-Cookie` karena Go memanggil `WriteHeader` sebelum render template.
+- Status penting: `update_user` invalid → `400`, ganti timezone → `202` (pesan regenerasi); `change_password` non-local → `400`, password lama salah → `401`; `delete_api_key` key utama → `400`, tidak ada → `404`; `add_label`/`delete_label` invalid → `400`/`404`; `add_mapping` duplikat → `409`, `delete_mapping` id bukan angka → `500`, mapping user lain → `403`.
+- Known-gap: perubahan timezone tidak benar-benar meregenerasi summary (202 sama, recompute lazy); `add_mapping` dengan extension kosong → `500` body kosong (Go `panic` karena `extension[0]`, chi Recoverer merespons 500 kosong); action di luar daftar (sharing, leaderboard, invite, clear data, delete account, WakaTime) belum di-port.
+
 Seed user/api_key (contoh):
 
 ```bash
@@ -92,9 +122,18 @@ Smoke test otomatis (build, server port 3001, DB temp, seed, curl):
 ./scripts/smoke.sh
 ```
 
-## Yang di-skip (Fase 0–3)
+## Parity
 
-UI SSR/template, session/signup/login, WebAuthn, OIDC, cookie session, trusted header, Stripe, mail, captcha (`routes/api/captcha.go`), swagger, sentry, cron penuh, Postgres/MySQL, generator leaderboard (Fase 6), import WakaTime, relay WakaTime. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
+`scripts/parity.py` menjalankan server Go dan Rust dengan DB copy identik lalu membandingkan 166 kasus: status, header penting, body JSON/teks, cookie auth (keberadaan/nilai), redirect, plus tabel `durations`/`summaries`/`summary_items` dan mutasi settings (`users`, `aliases`, `project_labels`, `language_mappings`, `api_keys`). Normalisasi hanya untuk drift `from`/`to`, teks decode error JSON, dan nilai acak (cookie/salt/UUID/password hash — dibandingkan keberadaannya saja).
+
+```bash
+python3 scripts/parity.py   # butuh Go toolchain untuk membangun server pembanding
+./scripts/smoke.sh
+```
+
+## Yang di-skip (Fase 0–4)
+
+UI SSR/template (Fase 5), WebAuthn, OIDC, trusted header, Stripe, mail (verifikasi email, reset password via email — Fase 6), swagger, sentry, cron penuh, Postgres/MySQL, generator leaderboard (Fase 6), import WakaTime, relay WakaTime. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
 
 ## Catatan ponytail
 
@@ -104,3 +143,7 @@ UI SSR/template, session/signup/login, WebAuthn, OIDC, cookie session, trusted h
 - Cache badge 1 jam dan cache activity 6 jam di-skip; leaderboard/metrics baca DB langsung tanpa cache.
 - Runtime metrics Go bernilai 0 dan queue metrics statis 0; generator leaderboard belum ada (TODO Fase 6).
 - Parsing durasi Go hanya mendukung unit sederhana `ns/us/ms/s/m/h`.
+- Rate limit auth in-memory per proses (fixed window) — tidak lintas instance seperti Redis Go; IP dari header proxy tanpa validasi trusted proxy.
+- Captcha disimpan di memori per proses dan PNG bukan byte-identik Go (kontrak HTTP + jawaban yang sama).
+- Session cookie (`wakapi_session`) memakai JSON, bukan gob Go: flash tidak dipertukarkan antar implementasi (parity hanya membandingkan keberadaan/atribut cookie).
+- Settings: regenerasi summary saat timezone berubah bersifat lazy; action ekstensi/non-scope belum ada (lihat known-gap Fase 4.4).
