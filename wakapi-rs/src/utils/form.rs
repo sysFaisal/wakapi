@@ -34,6 +34,15 @@ impl Form {
         self.get(key).unwrap_or("").to_string()
     }
 
+    /// True when every supplied key is in `allowed`. Go's gorilla/schema
+    /// `Decoder` (used for login/signup) rejects unknown keys with
+    /// `UnknownKeyError`, which handlers turn into "missing parameters".
+    pub fn has_only(&self, allowed: &[&str]) -> bool {
+        self.pairs
+            .iter()
+            .all(|(k, _)| allowed.contains(&k.as_str()))
+    }
+
     /// All values for a repeated key (Go `r.Form[key]`).
     pub fn get_all(&self, key: &str) -> Vec<String> {
         self.pairs
@@ -88,5 +97,12 @@ mod tests {
         assert_eq!(f.get_all("key"), vec!["a b", "c/d"]);
         assert_eq!(f.value("empty"), "");
         assert_eq!(f.value("missing"), "");
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        let f = Form::parse(b"username=a&password=b&extra=c");
+        assert!(!f.has_only(&["username", "password"]));
+        assert!(Form::parse(b"username=a&password=b").has_only(&["username", "password"]));
     }
 }

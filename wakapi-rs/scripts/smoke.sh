@@ -98,3 +98,61 @@ rate() {
 }
 rate /signup 6
 rate /login 11
+
+# Fase 4.3: captcha enabled -> signup requires it, PNG served from the store.
+CAP_PORT="$((PORT + 1))"
+CAP_TMP="$(mktemp -d)"
+cat > "$CAP_TMP/config.yml" <<EOF2
+server:
+  listen_ipv4: 127.0.0.1
+  port: $CAP_PORT
+  base_path: /
+db:
+  name: $CAP_TMP/wakapi.db
+  dialect: sqlite3
+app:
+  heartbeat_max_age: '168h'
+security:
+  signup_captcha: true
+EOF2
+"$BIN" --config "$CAP_TMP/config.yml" > "$CAP_TMP/server.log" 2>&1 &
+CAP_PID=$!
+cleanup_cap() { kill $CAP_PID 2>/dev/null || true; rm -rf "$CAP_TMP"; }
+trap 'cleanup_cap; kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf "$TMP"' EXIT
+
+CAP_BASE="http://127.0.0.1:$CAP_PORT"
+for _ in $(seq 1 50); do
+  if curl -fsS "$CAP_BASE/api/health" >/dev/null 2>&1; then break; fi
+  sleep 0.1
+done
+
+CAP_PAGE="$(curl -sS "$CAP_BASE/signup")"
+CAP_ID="$(printf '%s' "$CAP_PAGE" | sed -n 's/.*captcha_id=//p' | tr -d '\r\n')"
+echo "[captcha-signup-page] captcha_id_len=${#CAP_ID}"
+[[ "${#CAP_ID}" -eq 20 ]]
+
+CAP_IMG="$CAP_TMP/captcha.png"
+CAP_HDR="$(curl -sS -D - -o "$CAP_IMG" "$CAP_BASE/api/captcha/$CAP_ID.png")"
+echo "[captcha-png] $(printf '%s' "$CAP_HDR" | tr -d '\r' | grep -iE '^(HTTP/|content-type|content-length)' | tr '\n' ' ')"
+printf '%s' "$CAP_HDR" | tr -d '\r' | grep -qi '^content-type: image/png'
+python3 - "$CAP_IMG" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+assert data[:8] == b"\x89PNG\r\n\x1a\n", data[:8]
+assert len(data) > 1000, len(data)
+print(f"[captcha-png-bytes] ok ({len(data)} bytes)")
+PY
+
+CAP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data 'username=capuser&email=cap@example.com&password=secret123&password_repeat=secret123&location=' \
+  "$CAP_BASE/signup")"
+echo "[captcha-signup-missing] status=$CAP_CODE"
+[[ "$CAP_CODE" == "400" ]]
+
+CAP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data 'username=capuser&email=cap@example.com&password=secret123&password_repeat=secret123&location=&captcha_id=wrong&captcha=000000' \
+  "$CAP_BASE/signup")"
+echo "[captcha-signup-wrong] status=$CAP_CODE"
+[[ "$CAP_CODE" == "400" ]]

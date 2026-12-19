@@ -238,7 +238,7 @@ async fn post_login_inner(state: AppState, headers: HeaderMap, body: Bytes) -> R
     let form = Form::parse(&body);
     let username = form.value("username");
     let plain = form.value("password");
-    if username.is_empty() || plain.is_empty() {
+    if !form.has_only(&["username", "password"]) || username.is_empty() || plain.is_empty() {
         return html_with_session(
             &state,
             &headers,
@@ -360,6 +360,27 @@ async fn post_signup_inner(
     let captcha_id = form.value("captcha_id");
     let captcha = form.value("captcha");
     let invite_code = form.value("invite_code");
+
+    // Go decodes the sign-up form with gorilla/schema, which rejects unknown
+    // keys ("missing parameters") before any other check.
+    if !form.has_only(&[
+        "username",
+        "email",
+        "password",
+        "password_repeat",
+        "location",
+        "captcha_id",
+        "captcha",
+        "invite_code",
+    ]) {
+        return html_with_session(
+            &state,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "missing parameters\n",
+            Some(("error", "missing parameters")),
+        );
+    }
 
     // Go: registration disabled check happens before everything else.
     if !state.config.security.allow_signup

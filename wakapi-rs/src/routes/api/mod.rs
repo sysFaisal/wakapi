@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod avatar;
 pub mod badge;
+pub mod captcha;
 pub mod compat_extra;
 pub mod compat_wakatime;
 pub mod diagnostics;
@@ -35,6 +36,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/plugins/errors", post(diagnostics::post))
         .route("/avatar/{*rest}", get(avatar::get))
+        .route("/captcha/{*rest}", get(captcha::get))
         .route("/badge/{user}/{*rest}", get(badge::badge_svg))
         .route(
             "/compat/shields/v1/{user}/{*rest}",

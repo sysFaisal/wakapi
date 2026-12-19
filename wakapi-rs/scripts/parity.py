@@ -724,6 +724,18 @@ def build_cases():
          {**ck(cookie_rs), **login_h}, "auth"),
         ("55-logout-no-cookie", "POST", "/logout", None, {}, "auth"),
         ("55-logout-with-cookie", "POST", "/logout", None, ck(cookie_rs), "auth"),
+        # ---- Fase 4.3: captcha route (unknown ids render an empty 200 PNG) ----
+        ("56-captcha-unknown-png", "GET", "/api/captcha/unknownid.png", None, {}, "text"),
+        ("57-captcha-wrong-ext", "GET", "/api/captcha/unknownid.gif", None, {}, "text"),
+        ("58-captcha-no-ext", "GET", "/api/captcha/unknownid", None, {}, "text"),
+        ("59-captcha-download-path", "GET", "/api/captcha/download/unknownid.png",
+         None, {}, "text"),
+        ("60-captcha-empty-id", "GET", "/api/captcha/.png", None, {}, "text"),
+        # ---- Fase 4.3: gorilla/schema rejects unknown form keys ----
+        ("61-signup-unknown-field", "POST", "/signup",
+         signup_body + b"&extra_field=1", fh, "auth"),
+        ("62-login-unknown-field", "POST", "/login",
+         login_body + b"&extra_field=1", login_h, "auth"),
     ]
 
     return cases
