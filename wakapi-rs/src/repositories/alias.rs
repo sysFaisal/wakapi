@@ -76,3 +76,32 @@ impl AliasRepository {
         Ok(rows)
     }
 }
+
+impl AliasRepository {
+    /// Go `AliasRepository.Insert`.
+    pub async fn insert(&self, alias: &Alias) -> Result<(), AppError> {
+        sqlx::query("INSERT INTO aliases (type, user_id, key, value) VALUES (?, ?, ?, ?)")
+            .bind(alias.r#type)
+            .bind(&alias.user_id)
+            .bind(&alias.key)
+            .bind(&alias.value)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Go `AliasRepository.DeleteBatch`. Deleting an empty match set succeeds
+    /// (observed: GORM treats the empty primary-key list as a no-op).
+    pub async fn delete_batch(&self, ids: &[i64]) -> Result<(), AppError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in ids {
+            sqlx::query("DELETE FROM aliases WHERE id = ?")
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+}

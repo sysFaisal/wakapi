@@ -36,3 +36,39 @@ impl LanguageMappingRepository {
         Ok(rows)
     }
 }
+
+impl LanguageMappingRepository {
+    /// Go `LanguageMappingRepository.GetById`.
+    pub async fn get_by_id(&self, id: i64) -> Result<Option<LanguageMapping>, AppError> {
+        let row = sqlx::query_as::<_, LanguageMapping>(
+            "SELECT id, user_id, extension, language FROM language_mappings WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    /// Go `LanguageMappingRepository.Insert` (composite unique on
+    /// `(user_id, extension)`; an empty extension is accepted by SQLite).
+    pub async fn insert(&self, mapping: &LanguageMapping) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO language_mappings (user_id, extension, language) VALUES (?, ?, ?)",
+        )
+        .bind(&mapping.user_id)
+        .bind(mapping.extension.clone().unwrap_or_default())
+        .bind(mapping.language.clone().unwrap_or_default())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Go `LanguageMappingRepository.Delete`.
+    pub async fn delete(&self, id: i64) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM language_mappings WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}

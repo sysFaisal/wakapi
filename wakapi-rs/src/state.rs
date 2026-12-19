@@ -2,6 +2,7 @@ use sqlx::SqlitePool;
 
 use crate::config::Config;
 use crate::repositories::alias::AliasRepository;
+use crate::repositories::api_key::ApiKeyRepository;
 use crate::repositories::diagnostics::DiagnosticsRepository;
 use crate::repositories::duration::DurationRepository;
 use crate::repositories::heartbeat::HeartbeatRepository;
@@ -14,6 +15,7 @@ use crate::repositories::summary::SummaryRepository;
 use crate::repositories::user::UserRepository;
 use crate::services::aggregation::AggregationService;
 use crate::services::alias::AliasService;
+use crate::services::api_key::ApiKeyService;
 use crate::services::diagnostics::DiagnosticsService;
 use crate::services::duration::DurationService;
 use crate::services::heartbeat::HeartbeatService;
@@ -33,6 +35,7 @@ pub struct AppState {
     pub users: UserService,
     pub heartbeats: HeartbeatService,
     pub aliases: AliasService,
+    pub api_keys: ApiKeyService,
     pub language_mappings: LanguageMappingService,
     pub key_values: KeyValueService,
     pub project_labels: ProjectLabelService,
@@ -55,6 +58,7 @@ impl AppState {
         let user_repo = UserRepository::new(pool.clone());
         let heartbeat_repo = HeartbeatRepository::new(pool.clone());
         let alias_repo = AliasRepository::new(pool.clone());
+        let api_key_repo = ApiKeyRepository::new(pool.clone());
         let language_mapping_repo = LanguageMappingRepository::new(pool.clone());
         let key_value_repo = KeyValueRepository::new(pool.clone());
         let project_label_repo = ProjectLabelRepository::new(pool.clone());
@@ -86,6 +90,7 @@ impl AppState {
             users: user_service,
             heartbeats: HeartbeatService::new(heartbeat_repo),
             aliases: AliasService::new(alias_repo),
+            api_keys: ApiKeyService::new(api_key_repo),
             language_mappings,
             key_values: KeyValueService::new(key_value_repo),
             project_labels: ProjectLabelService::new(project_label_repo),

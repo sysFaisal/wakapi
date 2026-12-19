@@ -556,3 +556,33 @@ impl UserTz {
         fmt_rfc3339_nano_go(self.to_local(dt.with_timezone(&Utc)))
     }
 }
+
+/// Go `strconv.ParseBool` (accepts 1/t/T/TRUE/true/True/0/f/F/FALSE/false/False).
+pub fn parse_bool_go(value: &str) -> Option<bool> {
+    match value {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+        _ => None,
+    }
+}
+
+/// Go `strconv.Atoi` / `ParseInt(value, 10, 0)`.
+pub fn parse_int_go(value: &str) -> Option<i64> {
+    if value.is_empty() || value.contains(' ') || value.contains('\t') {
+        return None;
+    }
+    value.parse::<i64>().ok()
+}
+
+/// Go `utils.ValidateTimezone`: `time.LoadLocation` accepts IANA names and the
+/// special "Local"; an empty string is *not* a valid location.
+pub fn valid_timezone(tz: &str) -> bool {
+    if tz.is_empty() {
+        return false;
+    }
+    if tz == "Local" || tz == "UTC" {
+        return true;
+    }
+    use std::str::FromStr;
+    chrono_tz::Tz::from_str(tz).is_ok()
+}

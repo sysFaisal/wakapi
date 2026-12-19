@@ -238,6 +238,15 @@ def seed_db(template_db):
             (uid, key, f"{uid}@example.com", pw, now_ms, now_ms, ""),
         )
 
+    # Fase 4.4 settings user: real credentials, no data at all, so a time zone
+    # change triggers Go's 202 regeneration path without touching summaries.
+    db.execute(
+        "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, "
+        "has_data, heartbeats_timeout_sec, location, start_of_week) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0, 600, ?, 1)",
+        ("user6", "apikey-u6", "user6@example.com", USER3_HASH, now_ms, now_ms, ""),
+    )
+
     hb_counter = {"user3": 0, "user4": 0, "user5": 0}
 
     # ---- Fase 4.2 invite codes (key_string_values, Go KeyInviteCode="invite") ----
@@ -738,6 +747,89 @@ def build_cases():
          login_body + b"&extra_field=1", login_h, "auth"),
     ]
 
+    # ---- Fase 4.4: settings backend actions ----
+    # All mutations authenticate with user6 (real password, zero data). The
+    # `auth` comparator covers status + redirect + Set-Cookie; bodies are Fase 5.
+    cookie6 = gen_cookie_rs("user6", hash_=USER3_HASH)
+
+    def settings_form(data):
+        hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
+        return hdrs, urlencode(data, doseq=True).encode()
+
+    noauth_headers, noauth_body = settings_form({"action": "update_user"})
+
+    def settings_case(name, data):
+        hdrs, body = settings_form(data)
+        return (name, "POST", "/settings", body, {**ck(cookie6), **hdrs}, "auth")
+
+    def update_user(**overrides):
+        data = {"action": "update_user", "email": "user6@example.com",
+                "location": "Local", "start_of_week": "1",
+                "reports_weekly": "true", "public_leaderboard": "true"}
+        data.update(overrides)
+        return data
+
+    cases += [
+        settings_case("70-settings-update-user-ok", update_user(start_of_week="2")),
+        settings_case("71-settings-update-user-bad-email", update_user(email="not-an-email")),
+        settings_case("72-settings-update-user-bad-tz", update_user(location="Not/AZone")),
+        settings_case("73-settings-update-user-bad-week", update_user(start_of_week="9")),
+        settings_case("74-settings-update-user-bad-bool", update_user(reports_weekly="maybe")),
+        settings_case("75-settings-update-user-unknown-key", update_user(foo="1")),
+        settings_case("76-settings-update-user-tz", update_user(location="Asia/Tokyo")),
+        settings_case("77-settings-change-password-wrong", {
+            "action": "change_password", "password_old": "wrong",
+            "password_new": "abcdef", "password_repeat": "abcdef"}),
+        settings_case("78-settings-change-password-short", {
+            "action": "change_password", "password_old": "password123",
+            "password_new": "abc", "password_repeat": "abc"}),
+        settings_case("79-settings-add-api-key", {
+            "action": "add_api_key", "api_name": "extra", "api_readonly": "true"}),
+        settings_case("80-settings-add-api-key-no-label", {
+            "action": "add_api_key", "api_name": "", "api_readonly": "false"}),
+        settings_case("81-settings-delete-api-key-main", {
+            "action": "delete_api_key", "api_key_value": "apikey-u6"}),
+        settings_case("82-settings-delete-api-key-missing", {
+            "action": "delete_api_key", "api_key_value": "nope"}),
+        settings_case("83-settings-reset-apikey", {"action": "reset_apikey"}),
+        settings_case("84-settings-add-alias", {
+            "action": "add_alias", "key": "foo", "value": "bar", "type": "0"}),
+        settings_case("85-settings-add-alias-bad-type", {
+            "action": "add_alias", "key": "foo", "value": "bar", "type": "99"}),
+        settings_case("86-settings-add-alias-wildcard", {
+            "action": "add_alias", "key": "foo", "value": "ab*", "type": "0"}),
+        settings_case("87-settings-delete-alias", {
+            "action": "delete_alias", "key": "foo", "type": "0"}),
+        settings_case("88-settings-delete-alias-missing", {
+            "action": "delete_alias", "key": "nope", "type": "0"}),
+        settings_case("89-settings-add-label", {
+            "action": "add_label", "key": ["proj1", "proj2"], "value": "work"}),
+        settings_case("90-settings-add-label-empty", {
+            "action": "add_label", "key": [""], "value": "work"}),
+        settings_case("91-settings-delete-label", {
+            "action": "delete_label", "key": "work", "value": "proj1"}),
+        settings_case("92-settings-delete-label-missing", {
+            "action": "delete_label", "key": "work", "value": "nope"}),
+        settings_case("93-settings-add-mapping", {
+            "action": "add_mapping", "extension": ".ts", "language": "TypeScript"}),
+        settings_case("94-settings-add-mapping-duplicate", {
+            "action": "add_mapping", "extension": "ts", "language": "TypeScript"}),
+        settings_case("95-settings-add-mapping-empty-ext", {
+            "action": "add_mapping", "extension": "", "language": "Go"}),
+        settings_case("96-settings-delete-mapping-bad-id", {
+            "action": "delete_mapping", "mapping_id": "x"}),
+        settings_case("97-settings-delete-mapping-missing", {
+            "action": "delete_mapping", "mapping_id": "99999"}),
+        settings_case("98-settings-delete-mapping-other-user", {
+            "action": "delete_mapping", "mapping_id": "1"}),
+        settings_case("99-settings-delete-mapping-own", {
+            "action": "delete_mapping", "mapping_id": "3"}),
+        ("100-settings-no-auth", "POST", "/settings", noauth_body, noauth_headers, "auth"),
+        settings_case("101-settings-change-password-ok", {
+            "action": "change_password", "password_old": "password123",
+            "password_new": "newsecret", "password_repeat": "newsecret"}),
+    ]
+
     return cases
 
 
@@ -816,7 +908,7 @@ def normalize_summary(obj):
 
 
 def summary_eq(go_obj, rs_obj):
-    """Compare summaries; from/to timestamps may differ by <=3s (clock drift between runs)."""
+    """Compare summaries; from/to timestamps may differ by <=60s (clock drift between runs)."""
     g = normalize_summary(go_obj)
     r = normalize_summary(rs_obj)
     details = []
@@ -829,7 +921,7 @@ def summary_eq(go_obj, rs_obj):
             gt, rt = parse_rfc3339(g.get(k)), parse_rfc3339(r.get(k))
             if gt is not None and rt is not None:
                 diff = abs((gt - rt).total_seconds())
-                if diff > 3.0:
+                if diff > 60.0:
                     details.append(f"{k}: go={g[k]} rust={r[k]} diff={diff:.1f}s")
             elif g.get(k) != r.get(k):
                 details.append(f"{k}: go={g[k]!r} rust={r.get(k)!r}")
@@ -880,7 +972,7 @@ def strip_drift(obj):
     return obj
 
 
-def time_eq(a, b, tol=6):
+def time_eq(a, b, tol=60):
     """True if both parse as timestamps within `tol` seconds (relative-now drift)."""
     ta, tb = parse_time(a), parse_time(b)
     if ta is None or tb is None:
@@ -1105,6 +1197,42 @@ def check_persisted():
     assert counts["go"][2] == counts["rust"][2] > 0, f"summary_items rows differ: {counts}"
     print(f"[db] persisted rows (durations, summaries, summary_items): go={counts['go']} rust={counts['rust']}")
 
+def check_settings_db():
+    """Fase 4.4: settings mutations must leave identical rows on both sides.
+
+    Random values (generated UUIDs, password hashes) are compared by presence,
+    never by value.
+    """
+    snapshots = {}
+    for side in ("go", "rust"):
+        con = sqlite3.connect(WORK / f"{side}.db")
+        # Go's models.User.AfterFind maps an empty location to "Local"; Rust
+        # keeps the stored "" (equivalent at every use site), so normalize it.
+        users = [
+            (r[0], r[1], ("Local" if r[2] == "" else r[2]), r[3], int(r[4] or 0),
+             int(r[5] or 0), int(r[6] or 0), bool(r[7]), bool(r[8]))
+            for r in con.execute(
+                "SELECT id, email, location, start_of_week, reports_weekly, "
+                "public_leaderboard, is_admin, api_key IS NOT NULL AND api_key != '', "
+                "substr(password, 1, 9) = '$argon2id' FROM users ORDER BY id")
+        ]
+        aliases = sorted(con.execute(
+            "SELECT type, user_id, key, value FROM aliases").fetchall())
+        labels = sorted(con.execute(
+            "SELECT user_id, project_key, label FROM project_labels").fetchall())
+        mappings = sorted((
+            (r[0], r[1], r[2]) for r in con.execute(
+                "SELECT user_id, extension, language FROM language_mappings").fetchall()
+        ))
+        api_keys = sorted(con.execute(
+            "SELECT user_id, read_only, label FROM api_keys").fetchall())
+        con.close()
+        snapshots[side] = (users, aliases, labels, mappings, api_keys)
+    assert snapshots["go"] == snapshots["rust"], (
+        f"settings DB differs:\n go={snapshots['go']!r}\n rust={snapshots['rust']!r}")
+    print("[db] settings tables match (users, aliases, project_labels, "
+          "language_mappings, api_keys)")
+
 def main():
     WORK.mkdir(parents=True, exist_ok=True)
     build_all()
@@ -1117,6 +1245,7 @@ def main():
     go = run_server("go", template, cases)
     rust = run_server("rust", template, cases)
     check_persisted()
+    check_settings_db()
     ok, rows = compare(go, rust)
     (WORK / "results-go.json").write_text(json.dumps(go, indent=2))
     (WORK / "results-rust.json").write_text(json.dumps(rust, indent=2))

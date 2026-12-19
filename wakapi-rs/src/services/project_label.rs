@@ -14,6 +14,19 @@ impl ProjectLabelService {
         Self { repo }
     }
 
+    /// Go `ProjectLabelService.Create`.
+    pub async fn create(&self, label: &ProjectLabel) -> Result<(), AppError> {
+        self.repo.insert(label).await
+    }
+
+    /// Go `ProjectLabelService.Delete`.
+    pub async fn delete(&self, label: &ProjectLabel) -> Result<(), AppError> {
+        if label.user_id.is_empty() {
+            return Err(AppError::BadRequest("no user id specified".to_string()));
+        }
+        self.repo.delete(label.id).await
+    }
+
     pub async fn get_by_user(&self, user_id: &str) -> Result<Vec<ProjectLabel>, AppError> {
         self.repo.get_by_user(user_id).await
     }

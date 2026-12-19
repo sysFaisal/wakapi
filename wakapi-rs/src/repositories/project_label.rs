@@ -36,3 +36,25 @@ impl ProjectLabelRepository {
         Ok(rows)
     }
 }
+
+impl ProjectLabelRepository {
+    /// Go `ProjectLabelRepository.Insert`.
+    pub async fn insert(&self, label: &ProjectLabel) -> Result<(), AppError> {
+        sqlx::query("INSERT INTO project_labels (user_id, project_key, label) VALUES (?, ?, ?)")
+            .bind(&label.user_id)
+            .bind(label.project_key.clone().unwrap_or_default())
+            .bind(label.label.clone().unwrap_or_default())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Go `ProjectLabelRepository.Delete`.
+    pub async fn delete(&self, id: i64) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM project_labels WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}

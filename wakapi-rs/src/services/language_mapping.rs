@@ -20,6 +20,24 @@ impl LanguageMappingService {
         }
     }
 
+    /// Go `LanguageMappingService.GetById`.
+    pub async fn get_by_id(&self, id: i64) -> Result<Option<LanguageMapping>, AppError> {
+        self.repo.get_by_id(id).await
+    }
+
+    /// Go `LanguageMappingService.Create` (no IsValid check there).
+    pub async fn create(&self, mapping: &LanguageMapping) -> Result<(), AppError> {
+        self.repo.insert(mapping).await
+    }
+
+    /// Go `LanguageMappingService.Delete`.
+    pub async fn delete(&self, mapping: &LanguageMapping) -> Result<(), AppError> {
+        if mapping.user_id.is_empty() {
+            return Err(AppError::BadRequest("no user id specified".to_string()));
+        }
+        self.repo.delete(mapping.id).await
+    }
+
     pub async fn get_by_user(&self, user_id: &str) -> Result<Vec<LanguageMapping>, AppError> {
         self.repo.get_by_user(user_id).await
     }

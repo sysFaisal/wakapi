@@ -1,5 +1,6 @@
 pub mod aggregation;
 pub mod alias;
+pub mod api_key;
 pub mod diagnostics;
 pub mod duration;
 pub mod heartbeat;
