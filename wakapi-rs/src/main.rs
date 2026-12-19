@@ -53,10 +53,31 @@ async fn main() {
         .await
         .expect("failed to connect to database");
 
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("failed to run migrations");
+    // A DB created by Go GORM already contains the full Phase 1 schema but has
+    // no sqlx migration table; skip migrations so ALTER TABLE in 0002 doesn't
+    // hit duplicate columns. Fresh/0001-seeded DBs still run sqlx migrations.
+    let has_sqlx_migrations: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0)
+        > 0;
+    let has_users_location: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'location'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0)
+        > 0;
+    if !has_sqlx_migrations && has_users_location {
+        tracing::info!("detected Go GORM schema, skipping sqlx migrations");
+    } else {
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("failed to run migrations");
+    }
 
     let state = AppState::new(config.clone(), pool);
     let app = Router::new()

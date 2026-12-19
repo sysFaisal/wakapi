@@ -11,10 +11,38 @@ pub struct User {
     pub api_key: Option<String>,
     pub email: Option<String>,
     pub password: Option<String>,
+    pub location: Option<String>,
+    pub start_of_week: Option<i64>,
     pub created_at: Option<i64>,
     pub last_logged_in_at: Option<i64>,
+    pub share_data_max_days: Option<i64>,
+    pub share_editors: Option<bool>,
+    pub share_languages: Option<bool>,
+    pub share_projects: Option<bool>,
+    pub share_oss: Option<bool>,
+    pub share_machines: Option<bool>,
+    pub share_labels: Option<bool>,
+    pub share_activity_chart: Option<bool>,
+    pub is_admin: Option<bool>,
     pub has_data: bool,
+    pub wakatime_api_key: Option<String>,
+    pub wakatime_api_url: Option<String>,
+    pub wakatime_access_token: Option<String>,
+    pub wakatime_refresh_token: Option<String>,
+    pub reset_token: Option<String>,
+    pub unsubscribe_token: Option<String>,
+    pub reports_weekly: Option<bool>,
+    pub public_leaderboard: Option<bool>,
+    pub subscribed_until: Option<i64>,
+    pub subscription_renewal: Option<i64>,
+    pub stripe_customer_id: Option<String>,
+    pub invited_by: Option<String>,
+    pub exclude_unknown_projects: Option<bool>,
     pub heartbeats_timeout_sec: Option<i64>,
+    pub readme_stats_base_url: Option<String>,
+    pub auth_type: Option<String>,
+    pub sub: Option<String>,
+    pub webauthn_id: Option<String>,
 }
 
 impl User {
@@ -24,6 +52,53 @@ impl User {
             _ => 600_000,
         }
     }
+
+    pub fn location_name(&self) -> &str {
+        self.location.as_deref().unwrap_or("")
+    }
+
+    pub fn start_of_week_day(&self) -> i64 {
+        match self.start_of_week {
+            Some(v) if (0..=6).contains(&v) => v,
+            _ => 1,
+        }
+    }
+
+    pub fn exclude_unknown_projects(&self) -> bool {
+        self.exclude_unknown_projects.unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct Alias {
+    pub id: i64,
+    #[sqlx(rename = "type")]
+    pub r#type: i64,
+    pub user_id: String,
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LanguageMapping {
+    pub id: i64,
+    pub user_id: String,
+    pub extension: Option<String>,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct KeyStringValue {
+    pub key: String,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ProjectLabel {
+    pub id: i64,
+    pub user_id: String,
+    pub project_key: Option<String>,
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -273,7 +348,7 @@ fn compute_hash(hb: &Heartbeat) -> String {
     format!("{:x}", hasher.finish())
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SummaryItem {
     pub key: String,
     pub total: i64,

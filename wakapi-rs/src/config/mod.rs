@@ -31,6 +31,7 @@ pub struct DbConfig {
 #[serde(default)]
 pub struct AppConfig {
     pub heartbeat_max_age: String,
+    pub custom_languages: HashMap<String, String>,
     pub canonical_language_names: HashMap<String, String>,
 }
 
@@ -66,9 +67,36 @@ impl Default for DbConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        // Defaults mirrored from Go config.default.yml (viper merges them into every config).
+        let custom_languages = HashMap::from([
+            ("vue".to_string(), "Vue".to_string()),
+            ("jsx".to_string(), "JSX".to_string()),
+            ("tsx".to_string(), "TSX".to_string()),
+            ("cjs".to_string(), "JavaScript".to_string()),
+            ("ipynb".to_string(), "Python".to_string()),
+            ("svelte".to_string(), "Svelte".to_string()),
+            ("astro".to_string(), "Astro".to_string()),
+        ]);
+        let canonical_language_names = HashMap::from([
+            ("java".to_string(), "Java".to_string()),
+            ("ini".to_string(), "INI".to_string()),
+            ("xml".to_string(), "XML".to_string()),
+            ("jsx".to_string(), "JSX".to_string()),
+            ("tsx".to_string(), "TSX".to_string()),
+            ("php".to_string(), "PHP".to_string()),
+            ("yaml".to_string(), "YAML".to_string()),
+            ("toml".to_string(), "TOML".to_string()),
+            ("sql".to_string(), "SQL".to_string()),
+            ("css".to_string(), "CSS".to_string()),
+            ("scss".to_string(), "SCSS".to_string()),
+            ("jsp".to_string(), "JSP".to_string()),
+            ("svg".to_string(), "SVG".to_string()),
+            ("csv".to_string(), "CSV".to_string()),
+        ]);
         Self {
             heartbeat_max_age: "168h".to_string(),
-            canonical_language_names: HashMap::new(),
+            custom_languages,
+            canonical_language_names,
         }
     }
 }
@@ -77,8 +105,14 @@ impl Config {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path.as_ref())
             .map_err(|e| format!("failed to read config {:?}: {}", path.as_ref(), e))?;
-        let cfg: Config =
+        let mut cfg: Config =
             serde_yaml::from_str(&raw).map_err(|e| format!("failed to parse config: {}", e))?;
+        // Go config sets empty custom language targets to "unknown".
+        for v in cfg.app.custom_languages.values_mut() {
+            if v.is_empty() {
+                *v = "unknown".to_string();
+            }
+        }
         if cfg.db.dialect != "sqlite3" {
             return Err(format!(
                 "unsupported db dialect '{}': only sqlite3 is supported in Phase 0",

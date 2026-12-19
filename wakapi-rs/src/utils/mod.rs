@@ -12,6 +12,50 @@ pub fn capitalize_go(s: &str) -> String {
     }
 }
 
+/// Matches Go `wildmatch.NewWildMatch(pattern).IsMatch(value)` for the `*`
+/// and `?` wildcards used by aliases.
+pub fn wildmatch(pattern: &str, value: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let v: Vec<char> = value.chars().collect();
+    let (mut pi, mut vi) = (0usize, 0usize);
+    let (mut star, mut mark) = (None, 0usize);
+    while vi < v.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == v[vi]) {
+            pi += 1;
+            vi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = vi;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            vi = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Mirrors Go `models.CanonicalName`: only languages/editors/os (and ai
+/// models, unused in summaries) are canonicalized; others pass through.
+pub fn canonical_name(
+    value: &str,
+    entity_type: i64,
+    canonical_language_names: &HashMap<String, String>,
+) -> String {
+    // SummaryLanguage=1, SummaryEditor=2, SummaryOS=3, SummaryAiModel=9
+    match entity_type {
+        1 => canonical_language(value, canonical_language_names),
+        2 | 3 | 9 => capitalize_go(value),
+        _ => value.to_string(),
+    }
+}
+
 /// Mirrors Go `models.CanonicalName`. Language uses config's
 /// canonical_language_names; editors/OSes/AI models have an empty map and fall
 /// back to Capitalize. Other summary types are not canonicalized by the caller.

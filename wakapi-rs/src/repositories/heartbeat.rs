@@ -69,6 +69,41 @@ impl HeartbeatRepository {
         Ok(())
     }
 
+    /// Fetch all heartbeats in [from_ms, to_ms) ordered by time (Go GetWithin ordering).
+    pub async fn find_all_in_range(
+        &self,
+        user_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<Heartbeat>, AppError> {
+        let rows = sqlx::query_as::<_, Heartbeat>(
+            "SELECT * FROM heartbeats \
+             WHERE user_id = ? AND time >= ? AND time < ? \
+             ORDER BY time ASC, id ASC",
+        )
+        .bind(user_id)
+        .bind(from_ms)
+        .bind(to_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Mirrors Go HeartbeatRepository.GetEntitySetByUser for project dimension.
+    pub async fn distinct_projects(&self, user_id: &str) -> Result<Vec<String>, AppError> {
+        let rows: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT DISTINCT project FROM heartbeats WHERE user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .collect())
+    }
+
     /// Fetch heartbeats in [from_ms, to_ms) ordered by time for summary computation.
     pub async fn find_in_range(
         &self,

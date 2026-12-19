@@ -109,9 +109,9 @@ app:
 
 
 def seed_db(template_db):
-    schema = (RS / "migrations" / "0001_init.sql").read_text()
     db = sqlite3.connect(template_db)
-    db.executescript(schema)
+    db.executescript((RS / "migrations" / "0001_init.sql").read_text())
+    db.executescript((RS / "migrations" / "0002_phase1_core.sql").read_text())
     now_ms = int(time.time() * 1000)
     db.execute(
         "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec) "
@@ -122,6 +122,52 @@ def seed_db(template_db):
                ("apikey2", "user1", "secondary"))
     db.execute("INSERT INTO api_keys (api_key, user_id, read_only, label) VALUES (?, ?, 1, ?)",
                ("apiro", "user1", "readonly"))
+
+    # Phase 1 scenario user: Asia/Tokyo TZ while the server runs with TZ=UTC.
+    db.execute(
+        "INSERT INTO users (id, api_key, email, password, created_at, last_logged_in_at, "
+        "has_data, heartbeats_timeout_sec, location, start_of_week) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0, 600, ?, ?)",
+        ("user2", "apikey-u2", "user2@example.com", "", now_ms, now_ms, "Asia/Tokyo", 1),
+    )
+    # Aliases: key = resolved target, value = incoming value (Go GetAliasOrDefault).
+    db.execute(
+        "INSERT INTO aliases (type, user_id, key, value) VALUES (0, ?, ?, ?)",
+        ("user2", "baru", "lama"),
+    )
+    db.execute(
+        "INSERT INTO aliases (type, user_id, key, value) VALUES (1, ?, ?, ?)",
+        ("user2", "JavaScriptLang", "Javascript"),
+    )
+    # Language mappings: go -> Golang, test.go -> GoTest (higher precision wins).
+    db.execute(
+        "INSERT INTO language_mappings (user_id, extension, language) VALUES (?, ?, ?)",
+        ("user2", "go", "Golang"),
+    )
+    db.execute(
+        "INSERT INTO language_mappings (user_id, extension, language) VALUES (?, ?, ?)",
+        ("user2", "test.go", "GoTest"),
+    )
+    # Project label: proj -> work (everything else falls back to "default").
+    db.execute(
+        "INSERT INTO project_labels (user_id, project_key, label) VALUES (?, ?, ?)",
+        ("user2", "proj", "work"),
+    )
+    u2 = [
+        (now_ms - 300_000, "proj", "/tmp/app.go", "Go", "main", "coding"),
+        (now_ms - 230_000, "proj", "/tmp/app.test.go", "Go", "main", "coding"),
+        (now_ms - 180_000, "lama", "/tmp/legacy.go", "Go", "dev", "coding"),
+        (now_ms - 120_000, "other", "/tmp/script.js", "Javascript", "dev", "coding"),
+        (now_ms - 60_000, "other", "/tmp/end.rs", "Rust", "dev", "coding"),
+        (now_ms - 30_000, "other", "/tmp/end2.rs", "Rust", "dev", "coding"),
+    ]
+    for i, (ts, project, entity, language, branch, category) in enumerate(u2):
+        db.execute(
+            "INSERT INTO heartbeats (user_id, entity, type, category, project, branch, language, "
+            "is_write, editor, operating_system, machine, time, hash, created_at) "
+            "VALUES (?, ?, 'file', ?, ?, ?, ?, 1, 'vscode', 'Linux', 'box', ?, ?, ?)",
+            ("user2", entity, category, project, branch, language, ts, f"u2-h{i}", ts),
+        )
     db.commit()
     db.close()
 
@@ -187,6 +233,8 @@ def build_cases():
     auth = {"Authorization": f"Basic {b64}"}
     ro_b64 = base64.b64encode(b"apiro").decode()
     ro_auth = {"Authorization": f"Basic {ro_b64}"}
+    u2_b64 = base64.b64encode(b"apikey-u2").decode()
+    u2_auth = {"Authorization": f"Basic {u2_b64}"}
 
     return [
         ("01-health-json", "GET", "/api/health", None,
@@ -218,6 +266,15 @@ def build_cases():
         ("15c-summary-year", "GET", "/api/summary?interval=year", None, auth, "summary"),
         ("15d-summary-last_7_days", "GET", "/api/summary?interval=last_7_days", None, auth, "summary"),
         ("15e-summary-any", "GET", "/api/summary?interval=any", None, auth, "summary"),
+        ("16-summary-u2-today-tz", "GET", "/api/summary?interval=today", None, u2_auth, "summary"),
+        ("17-summary-u2-project", "GET", "/api/summary?interval=today&project=proj",
+         None, u2_auth, "summary"),
+        ("18-summary-u2-label", "GET", "/api/summary?interval=today&label=work",
+         None, u2_auth, "summary"),
+        ("19-summary-u2-project-alias", "GET", "/api/summary?interval=today&project=baru",
+         None, u2_auth, "summary"),
+        ("20-summary-u2-language-alias", "GET",
+         "/api/summary?interval=today&language=JavaScriptLang", None, u2_auth, "summary"),
     ]
 
 
@@ -398,7 +455,7 @@ def main():
         print(f"{verdict:8} {name}")
         if verdict == "FAIL":
             print(f"         {detail[:2000]}")
-        if name.startswith(("09-", "10-", "14-", "15")):
+        if name.startswith(("09-", "10-", "14-", "15", "16-", "17-", "18-", "19-", "20-")):
             print(f"         GO:   {json.dumps(gsum, ensure_ascii=False)}")
             print(f"         RUST: {json.dumps(rsum, ensure_ascii=False)}")
     print()
