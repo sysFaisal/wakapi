@@ -68,6 +68,39 @@ impl AggregationService {
         jobs
     }
 
+    /// Mirrors Go AggregateSummaries(userId, DurationsRegenerationFull): full
+    /// duration regeneration plus daily summaries for one user.
+    pub async fn aggregate_user_full(&self, user: &User) -> Result<(), AppError> {
+        let start_ms = self
+            .heartbeats
+            .get_first_all()
+            .await?
+            .into_iter()
+            .find(|(id, _)| id == &user.id)
+            .map(|(_, t)| t)
+            .unwrap_or(-1);
+        self.durations.regenerate(user, true).await?;
+        if start_ms < 0 {
+            return Ok(());
+        }
+        for (from_ms, to_ms) in Self::generate_user_jobs(user, start_ms) {
+            let summary = self
+                .summaries
+                .summarize(from_ms, to_ms, user, &Filters::default(), None)
+                .await?;
+            if let Err(e) = self.summaries.insert(&summary).await {
+                tracing::error!(
+                    "failed to save summary for {} [{}..{}]: {}",
+                    user.id,
+                    from_ms,
+                    to_ms,
+                    e
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Mirrors Go AggregateSummaries(..., DurationsRegenerationIncremental) for all users.
     pub async fn aggregate_summaries(&self) -> Result<(), AppError> {
         let last_summaries = self.summaries.repo().get_last_by_user().await?;

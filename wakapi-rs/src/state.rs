@@ -24,6 +24,7 @@ use crate::services::language_mapping::LanguageMappingService;
 use crate::services::leaderboard::LeaderboardService;
 use crate::services::metrics::MetricsService;
 use crate::services::project_label::ProjectLabelService;
+use crate::services::relay::RelayService;
 use crate::services::summary::SummaryService;
 use crate::services::user::UserService;
 use crate::utils::rate_limit::RateLimiter;
@@ -45,6 +46,7 @@ pub struct AppState {
     pub diagnostics: DiagnosticsService,
     pub leaderboards: LeaderboardService,
     pub metrics: MetricsService,
+    pub relay: RelayService,
     pub rate_limiter: RateLimiter,
 }
 
@@ -111,6 +113,7 @@ impl AppState {
                 config.app.leaderboard_scope.clone(),
             ),
             metrics: MetricsService::new(metrics_repo),
+            relay: RelayService::new(),
             rate_limiter: RateLimiter::new(),
         }
     }

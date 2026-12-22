@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{Duration as ChronoDuration, Utc};
 
 use crate::errors::go_not_found_response;
-use crate::middlewares::authenticate::try_optional_user;
+use crate::middlewares::authenticate::{PeerIp, try_optional_user_with_ip};
 use crate::models::{
     SUMMARY_CATEGORY, SUMMARY_EDITOR, SUMMARY_LABEL, SUMMARY_LANGUAGE, SUMMARY_MACHINE, SUMMARY_OS,
     SUMMARY_PROJECT, User,
@@ -443,12 +443,13 @@ pub async fn get_metrics(
     Query(_params): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
     uri: axum::http::Uri,
+    peer: PeerIp,
 ) -> Response {
     if !state.config.security.expose_metrics {
         return go_not_found_response();
     }
     // Go middleware is non-optional: no principal -> 401 (also covers ?api_key=).
-    let principal = match try_optional_user(&state, &headers).await {
+    let principal = match try_optional_user_with_ip(&state, &headers, peer.0).await {
         Some(u) => Some(u),
         None => {
             let key = uri.query().and_then(|q| {

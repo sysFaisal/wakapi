@@ -14,6 +14,10 @@ pub struct Config {
     pub security: SecurityConfig,
     #[serde(default)]
     pub mail: MailConfig,
+    /// Go `Config.InstanceId`: random per process, used by the WakaTime relay
+    /// middleware to stop heartbeat ping-pong between linked instances.
+    #[serde(skip)]
+    pub instance_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -66,6 +70,16 @@ pub struct AppConfig {
     pub data_cleanup_dry_run: bool,
     /// Go `app.max_inactive_months` (default -1 = never delete users).
     pub max_inactive_months: i64,
+    /// Go `app.import_enabled` (default true).
+    pub import_enabled: bool,
+    /// Go `app.import_backoff_min` (default 5 minutes).
+    pub import_backoff_min: i64,
+    /// Go `app.import_batch_size` (default 50).
+    pub import_batch_size: i64,
+    /// Go `app.import_max_rate` (default 24 hours between successful imports).
+    pub import_max_rate: i64,
+    /// Go `app.import_hosts_whitelist` (empty = allow every host).
+    pub import_hosts_whitelist: Vec<String>,
 }
 
 impl AppConfig {
@@ -142,6 +156,17 @@ pub struct SecurityConfig {
     /// `Config::default()` until [`Config::ensure_cookie_key`] runs.
     #[serde(skip)]
     pub cookie_key_bytes: Vec<u8>,
+    /// Go `security.trusted_header_auth` (default false).
+    pub trusted_header_auth: bool,
+    /// Go `security.trusted_header_auth_key` (default "Remote-User").
+    pub trusted_header_auth_key: String,
+    /// Go `security.trusted_header_auth_allow_signup` (default false).
+    pub trusted_header_auth_allow_signup: bool,
+    /// Go `security.trust_reverse_proxy_ips`: comma-separated CIDRs / single IPs.
+    pub trust_reverse_proxy_ips: String,
+    /// Parsed form of `trust_reverse_proxy_ips`, filled by [`Config::load`].
+    #[serde(skip)]
+    pub trust_reverse_proxy_ips_parsed: Vec<ipnet::IpNet>,
 }
 
 /// Go `mail` section subset used by e-mail validation.
@@ -178,6 +203,11 @@ impl Default for SecurityConfig {
             login_max_rate: "10/1m".to_string(),
             password_reset_max_rate: "5/1h".to_string(),
             cookie_key_bytes: Vec::new(),
+            trusted_header_auth: false,
+            trusted_header_auth_key: "Remote-User".to_string(),
+            trusted_header_auth_allow_signup: false,
+            trust_reverse_proxy_ips: String::new(),
+            trust_reverse_proxy_ips_parsed: Vec::new(),
         }
     }
 }
@@ -191,6 +221,7 @@ impl Default for Config {
             app: AppConfig::default(),
             security: SecurityConfig::default(),
             mail: MailConfig::default(),
+            instance_id: crate::utils::uuid_v4(),
         }
     }
 }
@@ -263,6 +294,11 @@ impl Default for AppConfig {
             data_retention_months: -1,
             data_cleanup_dry_run: false,
             max_inactive_months: -1,
+            import_enabled: true,
+            import_backoff_min: 5,
+            import_batch_size: 50,
+            import_max_rate: 24,
+            import_hosts_whitelist: Vec::new(),
         }
     }
 }
@@ -287,8 +323,44 @@ impl Config {
         }
         crate::utils::parse_go_duration_ms(&cfg.app.heartbeat_max_age)
             .map_err(|e| format!("invalid app.heartbeat_max_age: {}", e))?;
+        cfg.instance_id = crate::utils::uuid_v4();
+        cfg.parse_trusted_proxy_ips();
+        if cfg.security.trusted_header_auth
+            && cfg.security.trust_reverse_proxy_ips_parsed.is_empty()
+        {
+            tracing::warn!(
+                "trusted header auth is enabled but no valid trust_reverse_proxy_ips configured; disabling it"
+            );
+            cfg.security.trusted_header_auth = false;
+        }
         cfg.ensure_cookie_key();
         Ok(cfg)
+    }
+
+    /// Mirrors Go `securityConfig.ParseTrustReverseProxyIPs`.
+    pub fn parse_trusted_proxy_ips(&mut self) {
+        use ipnet::IpNet;
+        let mut parsed = Vec::new();
+        for raw in self.security.trust_reverse_proxy_ips.split(',') {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            if let Ok(net) = raw.parse::<IpNet>() {
+                parsed.push(net);
+                continue;
+            }
+            match raw.parse::<std::net::IpAddr>() {
+                Ok(ip) => {
+                    let bits = if ip.is_ipv4() { 32 } else { 128 };
+                    if let Ok(net) = IpNet::new(ip, bits) {
+                        parsed.push(net);
+                    }
+                }
+                Err(_) => tracing::warn!("failed to parse reverse proxy ip range: {}", raw),
+            }
+        }
+        self.security.trust_reverse_proxy_ips_parsed = parsed;
     }
 
     /// Mirrors Go `config.Load` cookie key handling: base64-decode

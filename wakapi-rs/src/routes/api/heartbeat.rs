@@ -28,11 +28,18 @@ pub async fn post(
     let parsed: Value = serde_json::from_slice(&body)
         .map_err(|e| AppError::BadRequest(format!("invalid JSON: {}", e)))?;
 
+    let relay_payload = parsed.clone();
     let items: Vec<Value> = match parsed {
         Value::Array(items) => items,
         Value::Object(_) => vec![parsed],
         _ => return Err(AppError::BadRequest("invalid heartbeat object".to_string())),
     };
+
+    // Go `WakatimeRelayMiddleware` runs before the local store handler.
+    state
+        .relay
+        .maybe_relay(&state, &user, &headers, &relay_payload)
+        .await;
 
     let user_agent_header = headers
         .get(USER_AGENT)

@@ -164,6 +164,24 @@ impl HeartbeatRepository {
         Ok(row)
     }
 
+    /// Mirrors Go HeartbeatRepository.GetLatestByOriginAndUser
+    /// (ORDER BY time DESC LIMIT 1).
+    pub async fn get_latest_by_origin_and_user(
+        &self,
+        origin: &str,
+        user_id: &str,
+    ) -> Result<Option<Heartbeat>, AppError> {
+        let row = crate::db::query_as::<Heartbeat, _>(
+            "SELECT * FROM heartbeats WHERE user_id = ? AND origin = ? \
+             ORDER BY time DESC LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(origin)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
     /// Mirrors Go HeartbeatRepository.GetUserAgentsByUser (grouped distinct
     /// user-agent rows with min/max time).
     pub async fn get_user_agents_by_user(
@@ -255,11 +273,7 @@ impl HeartbeatRepository {
 
     /// Mirrors Go HeartbeatRepository.DeleteByUserBefore: drops heartbeats at
     /// or before the cutoff.
-    pub async fn delete_by_user_before(
-        &self,
-        user_id: &str,
-        t_ms: i64,
-    ) -> Result<(), AppError> {
+    pub async fn delete_by_user_before(&self, user_id: &str, t_ms: i64) -> Result<(), AppError> {
         crate::db::query("DELETE FROM heartbeats WHERE user_id = ? AND time <= ?")
             .bind(user_id)
             .bind(t_ms)

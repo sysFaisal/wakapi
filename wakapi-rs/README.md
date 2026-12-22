@@ -142,7 +142,7 @@ python3 scripts/parity.py   # butuh Go toolchain untuk membangun server pembandi
 
 ## Yang di-skip (Fase 0–4)
 
-UI SSR/template (Fase 5, digantikan SPA Vue), WebAuthn, OIDC, trusted header, Stripe, mail (verifikasi email, reset password via email), swagger, sentry, import WakaTime, relay WakaTime. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
+UI SSR/template (Fase 5, digantikan SPA Vue), WebAuthn, OIDC, Stripe, mail (verifikasi email, reset password via email, notifikasi import), swagger, sentry. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
 
 ## Dukungan multi-database (Fase 7)
 
@@ -168,6 +168,12 @@ podman run -d --name wakapg -e POSTGRES_PASSWORD=wakapi -e POSTGRES_USER=wakapi 
 podman run -d --name wakamy -e MYSQL_ROOT_PASSWORD=wakapi -e MYSQL_DATABASE=wakapi -e MYSQL_USER=wakapi -e MYSQL_PASSWORD=wakapi -p 33306:3306 docker.io/library/mysql:8.4
 ```
 
+## Fase 8: trusted header, relay, import WakaTime
+
+- `security.trusted_header_auth` + `trusted_header_auth_key` (default `Remote-User`) + `trusted_header_auth_allow_signup` + `trust_reverse_proxy_ips` (CIDR/IP, wajib agar aktif). Header hanya dipercaya bila IP peer masuk daftar; user baru dibuat otomatis bila signup diizinkan. Berlaku untuk cookie/API-key/web auth; `/api/auth/me` juga mendukungnya.
+- Relay WakaTime (`src/services/relay.rs`): heartbeat POST diteruskan ke `wakatime_api_url` user (default `https://api.wakatime.com/api/v1`) dengan filter cache 10 menit, batas 5 percobaan backoff 1/10/100/1000 detik, `X-Origin-Instance` mencegah ping-pong, URL wajib HTTPS dan bukan host privat/loopback/raw IP.
+- Import WakaTime (`src/services/imports.rs`): data-dump resmi (poll 10 detik, unduh, user agents + machine names) atau importer legacy per hari (5 worker, throttle 550 ms); aksi `import_wakatime` di `/settings` dengan backoff `import_backoff_min` dan `import_max_rate`, batch `import_batch_size`, whitelist `import_hosts_whitelist`, lalu regenerasi summary/duration.
+
 ## Catatan ponytail
 
 - SQLite tetap jalur utama; Postgres/MySQL untuk uji coba. DDL non-sqlite tidak menjalankan migrasi inkremental — seluruh skema idempoten dibuat ulang tiap startup.
@@ -177,6 +183,7 @@ podman run -d --name wakamy -e MYSQL_ROOT_PASSWORD=wakapi -e MYSQL_DATABASE=waka
 - Runtime metrics Go bernilai 0 dan queue metrics statis 0; leaderboard dibaca dari DB tanpa cache (Go ttlcache 6 jam).
 - Parsing durasi Go hanya mendukung unit sederhana `ns/us/ms/s/m/h`.
 - Rate limit auth in-memory per proses (fixed window) — tidak lintas instance seperti Redis Go; IP dari header proxy tanpa validasi trusted proxy.
+- Relay hash cache in-memory per proses dan memakai serialisasi JSON mentah (bukan hash heartbeat Go); import tidak mengirim e-mail notifikasi (mail belum diport).
 - Captcha disimpan di memori per proses dan PNG bukan byte-identik Go (kontrak HTTP + jawaban yang sama).
 - Session cookie (`wakapi_session`) memakai JSON, bukan gob Go: flash tidak dipertukarkan antar implementasi (parity hanya membandingkan keberadaan/atribut cookie).
 - Settings: regenerasi summary saat timezone berubah bersifat lazy; action ekstensi/non-scope belum ada (lihat known-gap Fase 4.4).

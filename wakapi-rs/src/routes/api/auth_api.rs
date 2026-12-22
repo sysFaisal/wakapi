@@ -104,12 +104,7 @@ async fn login(
 
     let user = match state.users.get_user_by_id(username).await {
         Ok(Some(u)) => Some(u),
-        _ => state
-            .users
-            .get_user_by_email(username)
-            .await
-            .ok()
-            .flatten(),
+        _ => state.users.get_user_by_email(username).await.ok().flatten(),
     };
     let Some(user) = user else {
         return json_err(StatusCode::UNAUTHORIZED, "invalid credentials");
@@ -170,7 +165,10 @@ async fn signup(
     if !state.config.security.allow_signup
         && (!state.config.security.invite_codes || invite_code.is_empty())
     {
-        return json_err(StatusCode::FORBIDDEN, "registration is disabled on this server");
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "registration is disabled on this server",
+        );
     }
     if state.config.security.disable_local_auth {
         return json_err(
@@ -223,7 +221,7 @@ async fn signup(
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "failed to create new user",
-            )
+            );
         }
     };
     let user = User {
@@ -270,13 +268,25 @@ async fn signup(
 // GET /api/auth/me
 // ---------------------------------------------------------------------------
 
-async fn me(State(_state): State<AppState>, principal: Option<axum::extract::Extension<Principal>>) -> Response {
-    match principal {
-        Some(axum::extract::Extension(Principal(user))) => {
-            (StatusCode::OK, Json(json!({"user": user_json(&user)}))).into_response()
-        }
-        None => json_err(StatusCode::UNAUTHORIZED, "401 unauthorized"),
+async fn me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect: axum::extract::ConnectInfo<std::net::SocketAddr>,
+    principal: Option<axum::extract::Extension<Principal>>,
+) -> Response {
+    if let Some(axum::extract::Extension(Principal(user))) = principal {
+        return (StatusCode::OK, Json(json!({"user": user_json(&user)}))).into_response();
     }
+    if let Some(user) = crate::middlewares::authenticate::try_trusted_header_user_with_ip(
+        &state,
+        &headers,
+        Some(connect.0.ip()),
+    )
+    .await
+    {
+        return (StatusCode::OK, Json(json!({"user": user_json(&user)}))).into_response();
+    }
+    json_err(StatusCode::UNAUTHORIZED, "401 unauthorized")
 }
 
 // ---------------------------------------------------------------------------

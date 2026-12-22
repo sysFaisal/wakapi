@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use axum::extract::{FromRequestParts, Query};
+use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -35,15 +36,20 @@ impl<const FULL_ACCESS: bool> FromRequestParts<AppState> for AuthUser<FULL_ACCES
         // 2. API key modalities (header, then query) — unchanged Fase 0-3 path.
         let key = extract_header_key(parts).or_else(|| extract_query_key(parts));
 
-        let key = match key {
-            Some(k) if !k.is_empty() => k,
-            _ => return Err(AppError::Unauthorized),
-        };
-
-        match state.users.get_user_by_key(&key, FULL_ACCESS).await {
-            Ok(user) => Ok(AuthUser(user)),
-            Err(_) => Err(AppError::Unauthorized),
+        if let Some(k) = key.filter(|k| !k.is_empty()) {
+            if let Ok(user) = state.users.get_user_by_key(&k, FULL_ACCESS).await {
+                return Ok(AuthUser(user));
+            }
         }
+
+        // 3. Trusted header modality (Go `tryGetUserByTrustedHeader`). Only
+        // when the request comes from a configured reverse proxy and the
+        // configured header carries a username.
+        if let Some(user) = try_trusted_header_user(state, parts).await {
+            return Ok(AuthUser(user));
+        }
+
+        Err(AppError::Unauthorized)
     }
 }
 
@@ -65,6 +71,9 @@ impl FromRequestParts<AppState> for WebUser {
         if let Some(user) = try_user_by_cookie(state, &parts.headers).await {
             return Ok(WebUser(user));
         }
+        if let Some(user) = try_trusted_header_user(state, parts).await {
+            return Ok(WebUser(user));
+        }
         Err(unauthorized_web_response(
             state,
             &parts.headers,
@@ -77,6 +86,16 @@ impl FromRequestParts<AppState> for WebUser {
 /// returns the user when a valid API key is presented, else None. Mirrors the
 /// Go optional-auth middleware used by the badge handler.
 pub async fn try_optional_user(state: &AppState, headers: &axum::http::HeaderMap) -> Option<User> {
+    try_optional_user_with_ip(state, headers, None).await
+}
+
+/// Same as [`try_optional_user`], including the trusted-header modality when
+/// the peer address is inside `security.trust_reverse_proxy_ips`.
+pub async fn try_optional_user_with_ip(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    remote_ip: Option<std::net::IpAddr>,
+) -> Option<User> {
     // Go optional auth tries the cookie modality first.
     if let Some(user) = try_user_by_cookie(state, headers).await {
         return Some(user);
@@ -98,8 +117,97 @@ pub async fn try_optional_user(state: &AppState, headers: &axum::http::HeaderMap
                 None
             }
         })
-        .filter(|k| !k.is_empty())?;
-    state.users.get_user_by_key(&key, false).await.ok()
+        .filter(|k| !k.is_empty());
+    if let Some(key) = key {
+        if let Ok(user) = state.users.get_user_by_key(&key, false).await {
+            return Some(user);
+        }
+    }
+    try_trusted_header_user_with_ip(state, headers, remote_ip).await
+}
+
+/// Peer address extractor for optional trusted-header auth: never rejects,
+/// yields `None` when the server was not started with connect info.
+pub struct PeerIp(pub Option<std::net::IpAddr>);
+
+impl FromRequestParts<AppState> for PeerIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(PeerIp(
+            parts
+                .extensions
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|c| c.0.ip()),
+        ))
+    }
+}
+
+/// Mirrors Go `tryGetUserByTrustedHeader`: trusts the configured header only
+/// when the TCP peer is inside `security.trust_reverse_proxy_ips`; optionally
+/// auto-registers unknown usernames when signup is allowed. `None` means the
+/// modality did not resolve a user (Go returns an error in that case).
+async fn try_trusted_header_user(state: &AppState, parts: &Parts) -> Option<User> {
+    let remote_ip = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
+    try_trusted_header_user_with_ip(state, &parts.headers, remote_ip).await
+}
+
+pub async fn try_trusted_header_user_with_ip(
+    state: &AppState,
+    headers: &HeaderMap,
+    remote_ip: Option<std::net::IpAddr>,
+) -> Option<User> {
+    let sec = &state.config.security;
+    if !sec.trusted_header_auth {
+        return None;
+    }
+    let remote_ip = remote_ip?;
+    if !sec
+        .trust_reverse_proxy_ips_parsed
+        .iter()
+        .any(|net| net.contains(&remote_ip))
+    {
+        return None;
+    }
+    let remote_user = headers
+        .get(sec.trusted_header_auth_key.as_str())
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())?;
+
+    match state.users.get_user_by_id(remote_user).await {
+        Ok(Some(user)) => Some(user),
+        Ok(None) => {
+            if !sec.trusted_header_auth_allow_signup {
+                return None;
+            }
+            let password = crate::utils::uuid_v4();
+            let hash = crate::utils::password::hash_password(&password, &sec.password_salt).ok()?;
+            let new_user = User {
+                id: remote_user.to_string(),
+                api_key: Some(crate::utils::uuid_v4()),
+                password: Some(hash.clone()),
+                webauthn_id: Some(crate::utils::uuid_v4()),
+                is_admin: Some(false),
+                ..Default::default()
+            };
+            tracing::warn!(
+                "registering new remotely authenticated user based on trusted header auth: {}",
+                remote_user
+            );
+            match state.users.create_or_get(&new_user, &hash).await {
+                Ok(_) => state.users.get_user_by_id(remote_user).await.ok().flatten(),
+                Err(_) => None,
+            }
+        }
+        Err(_) => None,
+    }
 }
 
 /// Mirrors Go routes/utils.CheckEffectiveUser: resolves `{user}` against the
@@ -111,6 +219,7 @@ pub async fn check_effective_user(
     headers: &axum::http::HeaderMap,
     uri: &axum::http::Uri,
     user_param: &str,
+    remote_ip: Option<std::net::IpAddr>,
 ) -> Result<User, axum::response::Response> {
     use axum::response::IntoResponse;
 
@@ -121,10 +230,7 @@ pub async fn check_effective_user(
     };
     // Go middleware order: cookie/OIDC (skipped), API-key header, API-key
     // query (?api_key=), trusted header (off by default in parity configs).
-    let authorized = try_optional_user(state, headers).await.or_else(|| {
-        // query fallback handled synchronously below via uri parse
-        None
-    });
+    let authorized = try_optional_user_with_ip(state, headers, remote_ip).await;
     let authorized = match authorized {
         Some(u) => Some(u),
         None => {

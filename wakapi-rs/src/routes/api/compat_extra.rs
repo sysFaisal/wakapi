@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, NaiveDateTime, NaiveTime, Utc};
 
 use crate::errors::AppError;
-use crate::middlewares::authenticate::{check_effective_user, try_optional_user};
+use crate::middlewares::authenticate::{PeerIp, check_effective_user, try_optional_user_with_ip};
 use crate::models::compat_wakatime as vm;
 use crate::models::{LeaderboardItemRanked, SUMMARY_LANGUAGE, SUMMARY_PROJECT, User};
 use crate::routes::api::badge::fmt_wakatime_duration_secs;
@@ -31,8 +31,9 @@ async fn effective_user(
     headers: &HeaderMap,
     uri: &Uri,
     user_param: &str,
+    remote_ip: Option<std::net::IpAddr>,
 ) -> Result<User, Response> {
-    check_effective_user(state, headers, uri, user_param).await
+    check_effective_user(state, headers, uri, user_param, remote_ip).await
 }
 
 fn err500_something_wrong() -> Response {
@@ -166,8 +167,9 @@ pub async fn get_projects(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };
@@ -183,8 +185,9 @@ pub async fn get_project_one(
     Path((user_param, id)): Path<(String, String)>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };
@@ -209,8 +212,9 @@ pub async fn get_heartbeats(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };
@@ -292,8 +296,9 @@ pub async fn get_user_agents(
     Path(user_param): Path<String>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };
@@ -407,9 +412,10 @@ pub async fn get_leaders(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
     let require_auth = state.config.app.leaderboard_require_auth;
-    let principle = match try_optional_user(&state, &headers).await {
+    let principle = match try_optional_user_with_ip(&state, &headers, peer.0).await {
         Some(u) => Some(u),
         None => {
             if require_auth {

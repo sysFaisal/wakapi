@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
 
 use crate::errors::AppError;
-use crate::middlewares::authenticate::{check_effective_user, try_optional_user};
+use crate::middlewares::authenticate::{PeerIp, check_effective_user, try_optional_user_with_ip};
 use crate::models::compat_wakatime as vm;
 use crate::models::{Filters, User};
 use crate::routes::api::badge::check_filter_permissions;
@@ -42,8 +42,9 @@ async fn effective_user(
     headers: &HeaderMap,
     uri: &Uri,
     user_param: &str,
+    remote_ip: Option<std::net::IpAddr>,
 ) -> Result<User, Response> {
-    check_effective_user(state, headers, uri, user_param).await
+    check_effective_user(state, headers, uri, user_param, remote_ip).await
 }
 
 fn parse_summary_filters(params: &HashMap<String, String>) -> Filters {
@@ -89,8 +90,9 @@ pub async fn get_user(
     Path(user_param): Path<String>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };
@@ -124,8 +126,9 @@ pub async fn get_summaries(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };
@@ -224,6 +227,7 @@ pub async fn get_stats_norange(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
     get_stats(
         State(state),
@@ -231,6 +235,7 @@ pub async fn get_stats_norange(
         Query(params),
         headers,
         uri,
+        peer,
     )
     .await
 }
@@ -241,11 +246,14 @@ pub async fn get_stats(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let authorized = try_optional_user(&state, &headers).await.or_else(|| {
-        // query api_key fallback (Go api-key query modality)
-        None
-    });
+    let authorized = try_optional_user_with_ip(&state, &headers, peer.0)
+        .await
+        .or_else(|| {
+            // query api_key fallback (Go api-key query modality)
+            None
+        });
     let authorized = match authorized {
         Some(u) => Some(u),
         None => {
@@ -381,8 +389,9 @@ pub async fn get_statusbar(
     Path((user_param, range_param)): Path<(String, String)>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };
@@ -433,8 +442,9 @@ pub async fn get_all_time(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
+    peer: PeerIp,
 ) -> Response {
-    let user = match effective_user(&state, &headers, &uri, &user_param).await {
+    let user = match effective_user(&state, &headers, &uri, &user_param, peer.0).await {
         Ok(u) => u,
         Err(resp) => return resp,
     };

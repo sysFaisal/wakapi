@@ -107,6 +107,7 @@ async fn post_index(State(state): State<AppState>, user: WebUser, body: Bytes) -
         "delete_label" => action_delete_label(&state, &user.0, &form).await,
         "add_mapping" => action_add_mapping(&state, &user.0, &form).await,
         "delete_mapping" => action_delete_mapping(&state, &user.0, &form).await,
+        "import_wakatime" => action_import_wakatime(&state, &user.0, &form).await,
         _ => ActionResult::err(StatusCode::BAD_REQUEST, "unknown action requests"),
     };
 
@@ -402,8 +403,109 @@ async fn action_delete_label(state: &AppState, user: &User, form: &Form) -> Acti
 }
 
 // ---------------------------------------------------------------------------
-// language mappings
+// WakaTime import
 // ---------------------------------------------------------------------------
+
+const KV_LAST_IMPORT: &str = "last_import";
+const KV_LAST_IMPORT_SUCCESS: &str = "last_successful_import";
+
+fn parse_import_time(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|d| d.with_timezone(&chrono::Utc))
+}
+
+/// Go `actionImportWakatime`. Validates synchronously, records the attempt in
+/// `key_value`, then imports in a background task.
+async fn action_import_wakatime(state: &AppState, user: &User, form: &Form) -> ActionResult {
+    if !state.config.app.import_enabled {
+        return ActionResult::err(StatusCode::FORBIDDEN, "imports are disabled on this server");
+    }
+    if crate::services::relay::wakatime_auth_header(user).is_none() {
+        return ActionResult::err(StatusCode::FORBIDDEN, "not connected to wakatime");
+    }
+    let use_legacy = parse_bool_go(&form.value("use_legacy_importer")).unwrap_or(false);
+
+    if let Err(e) = crate::services::imports::validate_import(state, user).await {
+        return ActionResult::err(StatusCode::FORBIDDEN, format!("Failed to import – {e}"));
+    }
+
+    let now = chrono::Utc::now();
+    let last_import_key = format!("{}_{}", KV_LAST_IMPORT, user.id);
+    let last_success_key = format!("{}_{}", KV_LAST_IMPORT_SUCCESS, user.id);
+    let last_import = state
+        .key_values
+        .must_get_string(&last_import_key)
+        .await
+        .value
+        .as_deref()
+        .and_then(parse_import_time);
+    if let Some(last) = last_import {
+        let elapsed = now.signed_duration_since(last);
+        if elapsed < chrono::Duration::minutes(state.config.app.import_backoff_min) {
+            return ActionResult::err(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "Too many data imports - you are only allowed to request an import every {} minutes.",
+                    state.config.app.import_backoff_min
+                ),
+            );
+        }
+    }
+    let last_success = state
+        .key_values
+        .must_get_string(&last_success_key)
+        .await
+        .value
+        .as_deref()
+        .and_then(parse_import_time);
+    if let Some(last) = last_success {
+        if now.signed_duration_since(last)
+            < chrono::Duration::hours(state.config.app.import_max_rate)
+        {
+            return ActionResult::err(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "Too many data imports - last import ran less than {} hours ago, please wait.",
+                    state.config.app.import_max_rate
+                ),
+            );
+        }
+    }
+
+    let task_state = state.clone();
+    let task_user = user.clone();
+    tokio::spawn(async move {
+        match crate::services::imports::run_import(&task_state, &task_user, use_legacy).await {
+            Ok(count) => {
+                tracing::info!(
+                    "wakatime import finished for user {} ({} heartbeats)",
+                    task_user.id,
+                    count
+                );
+                let success_key = format!("{}_{}", KV_LAST_IMPORT_SUCCESS, task_user.id);
+                let value = chrono::Utc::now().to_rfc3339();
+                if let Err(e) = task_state.key_values.put_string(&success_key, &value).await {
+                    tracing::error!("failed to store last successful import: {}", e);
+                }
+            }
+            Err(e) => tracing::error!("wakatime import for user {} failed: {}", task_user.id, e),
+        }
+    });
+
+    let value = now.to_rfc3339();
+    if let Err(e) = state.key_values.put_string(&last_import_key, &value).await {
+        tracing::error!("failed to store last import timestamp: {}", e);
+    }
+
+    ActionResult {
+        code: StatusCode::ACCEPTED,
+        success: Some(
+            "Import started. This will take several minutes. Please check back later.".to_string(),
+        ),
+        error: None,
+    }
+}
 
 async fn action_delete_mapping(state: &AppState, user: &User, form: &Form) -> ActionResult {
     let id = match parse_int_go(&form.value("mapping_id")) {

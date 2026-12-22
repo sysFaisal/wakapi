@@ -469,6 +469,12 @@ impl HeartbeatInput {
 }
 
 impl Heartbeat {
+    /// Recompute `hash` after constructing a heartbeat outside `HeartbeatInput`
+    /// (e.g. the WakaTime importer).
+    pub fn refresh_hash(&mut self) {
+        self.hash = Some(compute_hash(self));
+    }
+
     /// Mirrors Go `Heartbeat.Sanitize` (canonical names + default category).
     pub fn sanitize(&mut self, canonical_language_names: &HashMap<String, String>) {
         let canon = |v: &Option<String>, map: &HashMap<String, String>| -> Option<String> {

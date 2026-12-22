@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode, header::CACHE_CONTROL, header::CONTENT_T
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 
-use crate::middlewares::authenticate::try_optional_user;
+use crate::middlewares::authenticate::{PeerIp, try_optional_user_with_ip};
 use crate::models::{Filters, SummaryData};
 use crate::routes::api::badge::fmt_wakatime_duration_secs;
 use crate::routes::api::summary::{resolve_interval_go, split_range_by_days_ms, user_tz};
@@ -208,6 +208,7 @@ pub async fn get_activity_chart(
     Path(user_with_ext): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
+    peer: PeerIp,
 ) -> Response {
     if !user_with_ext.ends_with(".svg") {
         return text(StatusCode::NOT_FOUND, "404 not found");
@@ -221,7 +222,7 @@ pub async fn get_activity_chart(
         _ => return (StatusCode::NOT_FOUND, "").into_response(),
     };
 
-    let authorized = try_optional_user(&state, &headers).await;
+    let authorized = try_optional_user_with_ip(&state, &headers, peer.0).await;
     let is_owner = authorized
         .as_ref()
         .map(|a| a.id == requested.id)

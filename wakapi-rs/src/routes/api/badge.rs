@@ -6,7 +6,7 @@ use axum::http::{StatusCode, header::CACHE_CONTROL, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 
 use crate::errors::AppError;
-use crate::middlewares::authenticate::try_optional_user;
+use crate::middlewares::authenticate::try_optional_user_with_ip;
 use crate::models::{Filters, SummaryData, User};
 use crate::routes::api::summary::{aliased_total_secs, parse_badge_params};
 use crate::state::AppState;
@@ -75,7 +75,14 @@ pub async fn badge_svg(
     req: Request,
 ) -> Response {
     // Go optional auth: principal is set only when a valid key is presented.
-    let authorized = try_optional_user(&state, req.headers()).await;
+    let authorized = try_optional_user_with_ip(
+        &state,
+        req.headers(),
+        req.extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|c| c.0.ip()),
+    )
+    .await;
     let user = match state.users.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
         _ => return (StatusCode::NOT_FOUND, "").into_response(),
