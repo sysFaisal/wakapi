@@ -21,6 +21,10 @@ pub struct Config {
 pub struct ServerConfig {
     pub port: u16,
     pub listen_ipv4: Option<String>,
+    /// Serves the Vue frontend build from the filesystem so the frontend can
+    /// be swapped without recompiling the binary. Absolute path or relative
+    /// to the working directory (default `frontend/dist`).
+    pub frontend_dir: String,
     pub base_path: String,
     pub public_url: String,
 }
@@ -138,6 +142,7 @@ impl Default for ServerConfig {
         Self {
             port: 3000,
             listen_ipv4: Some("127.0.0.1".to_string()),
+            frontend_dir: "frontend/dist".to_string(),
             base_path: "/".to_string(),
             public_url: "http://localhost:3000".to_string(),
         }
