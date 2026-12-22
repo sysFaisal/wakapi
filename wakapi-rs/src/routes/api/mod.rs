@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod auth_api;
 pub mod avatar;
 pub mod badge;
 pub mod captcha;
@@ -113,4 +114,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/metrics", get(metrics::get_metrics))
         .route("/metrics/", get(metrics::get_metrics))
+        // JSON auth API for the Vue frontend (frontend/src/api.js)
+        .merge(auth_api::router())
 }
+

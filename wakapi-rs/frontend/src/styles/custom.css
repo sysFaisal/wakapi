@@ -1,0 +1,20 @@
+/* Shared page styles — identical to the `text/tailwindcss` block in the
+   wakapife dashboard pages. */
+@keyframes cardIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.card-enter{animation:cardIn 360ms cubic-bezier(.2,.7,.2,1) both;animation-delay:calc(var(--i,0)*45ms)}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.mcell{max-width:min(100%,var(--cellmax,22px))}
+.mcell:focus-visible{outline-offset:1px}
+.hot{cursor:pointer}
+.hot:focus-visible{outline:none;stroke:#fff;stroke-width:1.5}
+.nav-item>svg{width:16px;height:16px;flex:0 0 18px;color:#C9C9C9}
+.nav-item[data-active],.nav-item[data-active]:hover{background:#fff!important;color:#0A0A0A!important;font-weight:600;border:1px solid #fff}
+.nav-item[data-active]>svg,.nav-item[data-active]:hover>svg{color:#0A0A0A}
+.nav-item.is-disabled:hover{background:transparent;color:#9A9A9A}
+@media (max-width:767px){.drawer-open{transform:translateX(0)!important}}
+.proj-tile{transition:border-color 120ms ease,box-shadow 120ms ease}
+.proj-tile:hover{border-color:#4A4A4A;box-shadow:0 2px 6px rgba(0,0,0,.5)}
+.stab-active{background:#fff!important;color:#0A0A0A!important;border-color:#fff!important}
+.lbtab-active{background:transparent!important;border-bottom-color:#fff!important;color:#fff!important;border-radius:0}
+summary{cursor:pointer}
+@media (prefers-reduced-motion:reduce){.card-enter{animation:none}*{transition:none!important}}

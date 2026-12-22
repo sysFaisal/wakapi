@@ -4,6 +4,7 @@
 
 pub mod auth;
 pub mod settings;
+pub mod spa;
 
 use axum::Router;
 
@@ -13,4 +14,5 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(auth::router())
         .merge(settings::router())
+        .merge(spa::router())
 }
