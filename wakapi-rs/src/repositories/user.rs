@@ -259,4 +259,25 @@ impl UserRepository {
             .await?;
         Ok(rows)
     }
+
+    /// Mirrors Go GetAllByLeaderboard: users opted in (or out) of the public
+    /// leaderboard.
+    pub async fn get_all_by_leaderboard(&self, enabled: bool) -> Result<Vec<User>, AppError> {
+        let rows = sqlx::query_as::<_, User>(
+            "SELECT * FROM users WHERE public_leaderboard = ? ORDER BY id ASC",
+        )
+        .bind(enabled)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Mirrors Go UserRepository.DeleteUser (cascades via FK).
+    pub async fn delete_user(&self, user_id: &str) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }

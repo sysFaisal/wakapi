@@ -9,6 +9,15 @@ pub struct LeaderboardRepository {
     pool: SqlitePool,
 }
 
+/// Row shape for inserts; id/created_at are assigned by the DB/insert.
+pub struct NewLeaderboardItem {
+    pub user_id: String,
+    pub interval: String,
+    pub by: Option<i64>,
+    pub total: i64,
+    pub key: Option<String>,
+}
+
 impl LeaderboardRepository {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
@@ -104,5 +113,46 @@ impl LeaderboardRepository {
         }
         let rows = q.bind(user_id).fetch_all(&self.pool).await?;
         Ok(rows)
+    }
+
+    /// Mirrors Go InsertBatch: bulk insert with ON CONFLICT DO NOTHING.
+    pub async fn insert_batch(&self, items: &[NewLeaderboardItem]) -> Result<(), AppError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await?;
+        for it in items {
+            sqlx::query(
+                "INSERT OR IGNORE INTO leaderboard_items \
+                 (user_id, \"interval\", \"by\", total, key, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&it.user_id)
+            .bind(&it.interval)
+            .bind(it.by)
+            .bind(it.total)
+            .bind(&it.key)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Mirrors Go DeleteByUserAndInterval: removes all rows of a user for the
+    /// given interval key before regeneration.
+    pub async fn delete_by_user_and_interval(
+        &self,
+        user_id: &str,
+        interval: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM leaderboard_items WHERE user_id = ? AND \"interval\" = ?")
+            .bind(user_id)
+            .bind(interval)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }

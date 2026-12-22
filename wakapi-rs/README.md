@@ -104,6 +104,15 @@ Known-gap Fase 3.5: cabang 403 activity (`share_activity_chart=false`) tidak ter
 - Status penting: `update_user` invalid → `400`, ganti timezone → `202` (pesan regenerasi); `change_password` non-local → `400`, password lama salah → `401`; `delete_api_key` key utama → `400`, tidak ada → `404`; `add_label`/`delete_label` invalid → `400`/`404`; `add_mapping` duplikat → `409`, `delete_mapping` id bukan angka → `500`, mapping user lain → `403`.
 - Known-gap: perubahan timezone tidak benar-benar meregenerasi summary (202 sama, recompute lazy); `add_mapping` dengan extension kosong → `500` body kosong (Go `panic` karena `extension[0]`, chi Recoverer merespons 500 kosong); action di luar daftar (sharing, leaderboard, invite, clear data, delete account, WakaTime) belum di-port.
 
+### Fase 6 (cron scheduler, generator leaderboard, housekeeping)
+
+- Scheduler cron internal (`utils/cron.rs`, parser 6 field detik: `*`, range, step, list) menjalankan job pada ekspresi dari config: `app.aggregation_time` (default `0 15 2 * * *`, kompatibel format lama `HH:MM`), `app.leaderboard_generation_time` (default `0 0 6 * * *,0 0 18 * * *`, comma-separated), `app.data_cleanup_time` (default `0 0 6 * * 0`), `app.optimize_database_time` (default `0 0 8 1 * *`).
+- Semua job cron berjalan pada satu antrian serial (meniru worker tunggal artifex Go) supaya tidak berebut write lock SQLite.
+- Generator leaderboard (`services/leaderboard.rs::generate`): untuk semua user `public_leaderboard=1`, hapus item interval lama lalu regenerasi item umum (total − waktu bahasa unknown) dan item agregat per bahasa (meng exclude key unknown) pada scope `app.leaderboard_scope`. ponytail: total dihitung live dari durations, bukan dari tabel summaries persisten seperti Go (`Retrieve`); `leaderboard_items.total` tetap nanodetik seperti kontrak GORM `time.Duration`.
+- Housekeeping (`services/housekeeping.rs`): `data_retention_months > 0` menghapus heartbeats/durations/summaries user sebelum cutoff (dukungan `data_cleanup_dry_run`); `max_inactive_months > 0` menghapus user tanpa data yang tidak login sejak cutoff; `VACUUM` berkala pada `optimize_database_time`.
+- Koneksi SQLite kini WAL + `busy_timeout` 15 detik.
+- Pasca-startup non-quick_start: satu agregasi awal setelah 60 detik + jadwal cron harian.
+
 Seed user/api_key (contoh):
 
 ```bash
@@ -133,7 +142,7 @@ python3 scripts/parity.py   # butuh Go toolchain untuk membangun server pembandi
 
 ## Yang di-skip (Fase 0–4)
 
-UI SSR/template (Fase 5), WebAuthn, OIDC, trusted header, Stripe, mail (verifikasi email, reset password via email — Fase 6), swagger, sentry, cron penuh, Postgres/MySQL, generator leaderboard (Fase 6), import WakaTime, relay WakaTime. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
+UI SSR/template (Fase 5, digantikan SPA Vue), WebAuthn, OIDC, trusted header, Stripe, mail (verifikasi email, reset password via email), swagger, sentry, Postgres/MySQL, import WakaTime, relay WakaTime. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
 
 ## Catatan ponytail
 
@@ -141,7 +150,7 @@ UI SSR/template (Fase 5), WebAuthn, OIDC, trusted header, Stripe, mail (verifika
 - Hash heartbeat/duration memakai `DefaultHasher` (deterministik dalam satu build) untuk dedupe `INSERT OR IGNORE` / `group_hash`; bukan xxhash+hashstructure seperti Go.
 - Root UA deteksi sederhana; avatar SVG identicon deterministik (TODO library codeberg/avatars); badge renderer SVG minimal sendiri (TODO pixel-perfect).
 - Cache badge 1 jam dan cache activity 6 jam di-skip; leaderboard/metrics baca DB langsung tanpa cache.
-- Runtime metrics Go bernilai 0 dan queue metrics statis 0; generator leaderboard belum ada (TODO Fase 6).
+- Runtime metrics Go bernilai 0 dan queue metrics statis 0; leaderboard dibaca dari DB tanpa cache (Go ttlcache 6 jam).
 - Parsing durasi Go hanya mendukung unit sederhana `ns/us/ms/s/m/h`.
 - Rate limit auth in-memory per proses (fixed window) — tidak lintas instance seperti Redis Go; IP dari header proxy tanpa validasi trusted proxy.
 - Captcha disimpan di memori per proses dan PNG bukan byte-identik Go (kontrak HTTP + jawaban yang sama).

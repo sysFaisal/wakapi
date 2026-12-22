@@ -68,6 +68,16 @@ impl UserService {
         self.repo.get_all().await
     }
 
+    /// Mirrors Go UserService.GetAllByLeaderboard.
+    pub async fn get_all_by_leaderboard(&self, enabled: bool) -> Result<Vec<User>, AppError> {
+        self.repo.get_all_by_leaderboard(enabled).await
+    }
+
+    /// Mirrors Go UserService.Delete (repo delete_user).
+    pub async fn delete_user(&self, user_id: &str) -> Result<(), AppError> {
+        self.repo.delete_user(user_id).await
+    }
+
     /// Mirrors Go UserService.Count.
     pub async fn count(&self) -> Result<i64, AppError> {
         self.repo.count().await

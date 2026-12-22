@@ -50,6 +50,64 @@ pub struct AppConfig {
     pub date_format: String,
     pub datetime_format: String,
     pub inactive_days: i64,
+    /// Go `app.aggregation_time` (default "0 15 2 * * *"); also accepts the
+    /// deprecated "HH:MM" gocron format.
+    pub aggregation_time: String,
+    /// Go `app.leaderboard_generation_time` (default "0 0 6 * * *,0 0 18 * * *");
+    /// comma-separated list, also accepts "HH:MM".
+    pub leaderboard_generation_time: String,
+    /// Go `app.data_cleanup_time` (default "0 0 6 * * 0").
+    pub data_cleanup_time: String,
+    /// Go `app.optimize_database_time` (default "0 0 8 1 * *").
+    pub optimize_database_time: String,
+    /// Go `app.data_retention_months` (default -1 = keep forever).
+    pub data_retention_months: i64,
+    /// Go `app.data_cleanup_dry_run` (default false).
+    pub data_cleanup_dry_run: bool,
+    /// Go `app.max_inactive_months` (default -1 = never delete users).
+    pub max_inactive_months: i64,
+}
+
+impl AppConfig {
+    /// Mirrors Go GetAggregationTimeCron: old "HH:MM" gocron format becomes
+    /// "0 MM HH * * *"; anything else is padded to a secondly 6-field cron.
+    pub fn aggregation_cron(&self) -> String {
+        if self.aggregation_time.contains(':') {
+            let parts: Vec<&str> = self.aggregation_time.split(':').collect();
+            let (h, m) = (parts[0], parts[1]);
+            format!("0 {m} {h} * * *")
+        } else {
+            pad_to_secondly(&self.aggregation_time)
+        }
+    }
+
+    /// Mirrors Go GetLeaderboardGenerationTimeCron: comma-separated list of
+    /// cron expressions; "HH:MM" entries (old gocron) become "0 MM HH * * *".
+    pub fn leaderboard_crons(&self) -> Vec<String> {
+        self.leaderboard_generation_time
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if s.contains(':') {
+                    let parts: Vec<&str> = s.split(':').collect();
+                    let (h, m) = (parts[0], parts[1]);
+                    format!("0 {m} {h} * * *")
+                } else {
+                    pad_to_secondly(s)
+                }
+            })
+            .collect()
+    }
+}
+
+/// Mirrors Go utils.CronPadToSecondly.
+fn pad_to_secondly(expr: &str) -> String {
+    if expr.split(' ').count() == 6 {
+        expr.to_string()
+    } else {
+        format!("0 {expr}")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -198,6 +256,13 @@ impl Default for AppConfig {
             date_format: "Mon, 02 Jan 2006".to_string(),
             datetime_format: "Mon, 02 Jan 2006 15:04".to_string(),
             inactive_days: 7,
+            aggregation_time: "0 15 2 * * *".to_string(),
+            leaderboard_generation_time: "0 0 6 * * *,0 0 18 * * *".to_string(),
+            data_cleanup_time: "0 0 6 * * 0".to_string(),
+            optimize_database_time: "0 0 8 1 * *".to_string(),
+            data_retention_months: -1,
+            data_cleanup_dry_run: false,
+            max_inactive_months: -1,
         }
     }
 }

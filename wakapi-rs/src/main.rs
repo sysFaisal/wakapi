@@ -45,7 +45,12 @@ async fn main() {
 
     let options = SqliteConnectOptions::new()
         .filename(&config.db.name)
-        .create_if_missing(true);
+        .create_if_missing(true)
+        // WAL + busy timeout: concurrent readers with one writer (cron jobs)
+        // no longer raise `database is locked` (sqlx defaults to journal
+        // DELETE with busy_timeout 5s only on lock).
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .busy_timeout(std::time::Duration::from_secs(15));
 
     let pool: SqlitePool = SqlitePoolOptions::new()
         .max_connections(config.db.max_conn)
@@ -87,9 +92,13 @@ async fn main() {
 
     let state = AppState::new(config.clone(), pool);
     if !config.quick_start {
-        // TODO Phase 2+: replace one-shot startup aggregation with daily cron schedule.
+        // Fase 6: schedule daily aggregation, leaderboard generation, data
+        // cleanup and vacuum via cron; run one aggregation pass shortly
+        // after startup so fresh installs have summaries.
+        wakapi_rs::services::scheduler::schedule(state.clone()).await;
         let agg_state = state.clone();
         tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             if let Err(e) = agg_state.aggregation.aggregate_summaries().await {
                 tracing::error!("startup aggregation failed: {}", e);
             }

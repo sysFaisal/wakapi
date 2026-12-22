@@ -1,6 +1,7 @@
 pub mod badge;
 pub mod captcha;
 pub mod cookie;
+pub mod cron;
 pub mod form;
 pub mod password;
 pub mod rate_limit;

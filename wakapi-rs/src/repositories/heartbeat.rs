@@ -253,6 +253,21 @@ impl HeartbeatRepository {
         Ok(n)
     }
 
+    /// Mirrors Go HeartbeatRepository.DeleteByUserBefore: drops heartbeats at
+    /// or before the cutoff.
+    pub async fn delete_by_user_before(
+        &self,
+        user_id: &str,
+        t_ms: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM heartbeats WHERE user_id = ? AND time <= ?")
+            .bind(user_id)
+            .bind(t_ms)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Mirrors Go HeartbeatRepository.CountByUser.
     pub async fn count_by_user(&self, user_id: &str) -> Result<i64, AppError> {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE user_id = ?")
