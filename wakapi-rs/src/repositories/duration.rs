@@ -1,15 +1,15 @@
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{AnyPool, Transaction};
 
 use crate::errors::AppError;
 use crate::models::Duration;
 
 #[derive(Clone)]
 pub struct DurationRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl DurationRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
@@ -17,9 +17,9 @@ impl DurationRepository {
         if durations.is_empty() {
             return Ok(());
         }
-        let mut tx: Transaction<'_, Sqlite> = self.pool.begin().await?;
+        let mut tx: Transaction<'_, sqlx::Any> = self.pool.begin().await?;
         for d in durations {
-            sqlx::query(
+            crate::db::query(
                 "INSERT OR IGNORE INTO durations (\
                     user_id, time, duration, project, language, editor, operating_system, \
                     machine, category, ai_model, branch, entity, extension, num_heartbeats, \
@@ -56,15 +56,15 @@ impl DurationRepository {
         to_ms: i64,
         user_id: &str,
     ) -> Result<Vec<Duration>, AppError> {
-        let rows = sqlx::query_as::<_, Duration>(
-            "SELECT id, user_id, time, duration, \
+        let rows = crate::db::query_as::<Duration, _>(
+            "SELECT id, user_id, time AS time_ms, duration AS duration_ns, \
              COALESCE(project, '') AS project, COALESCE(language, '') AS language, \
              COALESCE(editor, '') AS editor, COALESCE(operating_system, '') AS operating_system, \
              COALESCE(machine, '') AS machine, COALESCE(category, '') AS category, \
              COALESCE(ai_model, '') AS ai_model, COALESCE(branch, '') AS branch, \
              COALESCE(entity, '') AS entity, COALESCE(extension, '') AS extension, \
              COALESCE(num_heartbeats, 0) AS num_heartbeats, COALESCE(group_hash, '') AS group_hash, \
-             COALESCE(timeout, 600000000000) AS timeout \
+             COALESCE(timeout, 600000000000) AS timeout_ns \
              FROM durations WHERE user_id = ? AND time >= ? AND time < ? ORDER BY time ASC",
         )
             .bind(user_id)
@@ -76,15 +76,15 @@ impl DurationRepository {
     }
 
     pub async fn get_latest_by_user(&self, user_id: &str) -> Result<Option<Duration>, AppError> {
-        let row = sqlx::query_as::<_, Duration>(
-            "SELECT id, user_id, time, duration, \
+        let row = crate::db::query_as::<Duration, _>(
+            "SELECT id, user_id, time AS time_ms, duration AS duration_ns, \
              COALESCE(project, '') AS project, COALESCE(language, '') AS language, \
              COALESCE(editor, '') AS editor, COALESCE(operating_system, '') AS operating_system, \
              COALESCE(machine, '') AS machine, COALESCE(category, '') AS category, \
              COALESCE(ai_model, '') AS ai_model, COALESCE(branch, '') AS branch, \
              COALESCE(entity, '') AS entity, COALESCE(extension, '') AS extension, \
              COALESCE(num_heartbeats, 0) AS num_heartbeats, COALESCE(group_hash, '') AS group_hash, \
-             COALESCE(timeout, 600000000000) AS timeout \
+             COALESCE(timeout, 600000000000) AS timeout_ns \
              FROM durations WHERE user_id = ? ORDER BY time DESC LIMIT 1",
         )
             .bind(user_id)
@@ -94,7 +94,7 @@ impl DurationRepository {
     }
 
     pub async fn delete_by_user(&self, user_id: &str) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM durations WHERE user_id = ?")
+        crate::db::query("DELETE FROM durations WHERE user_id = ?")
             .bind(user_id)
             .execute(&self.pool)
             .await?;
@@ -102,7 +102,7 @@ impl DurationRepository {
     }
 
     pub async fn delete_by_user_before(&self, user_id: &str, t_ms: i64) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM durations WHERE user_id = ? AND time <= ?")
+        crate::db::query("DELETE FROM durations WHERE user_id = ? AND time <= ?")
             .bind(user_id)
             .bind(t_ms)
             .execute(&self.pool)
@@ -112,7 +112,7 @@ impl DurationRepository {
 
     pub async fn delete_by_user_after(&self, user_id: &str, t_ms: i64) -> Result<(), AppError> {
         // Mirrors Go DurationRepository.DeleteByUserAfter (sqlite branch).
-        sqlx::query(
+        crate::db::query(
             "DELETE FROM durations WHERE user_id = ? AND time >= ? \
              AND time + (duration / 1000000) >= ?",
         )

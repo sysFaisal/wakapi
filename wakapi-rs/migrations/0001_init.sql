@@ -5,14 +5,14 @@ CREATE TABLE IF NOT EXISTS users (
     password TEXT,
     created_at INTEGER,
     last_logged_in_at INTEGER,
-    has_data BOOLEAN DEFAULT 0,
+    has_data INTEGER DEFAULT 0,
     heartbeats_timeout_sec INTEGER DEFAULT 600
 );
 
 CREATE TABLE IF NOT EXISTS api_keys (
     api_key TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    read_only BOOLEAN DEFAULT 0,
+    read_only INTEGER DEFAULT 0,
     label TEXT
 );
 
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS heartbeats (
     project TEXT,
     branch TEXT,
     language TEXT,
-    is_write BOOLEAN,
+    is_write INTEGER,
     editor TEXT,
     ai_model TEXT,
     operating_system TEXT,

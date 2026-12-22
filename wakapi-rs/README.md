@@ -142,11 +142,35 @@ python3 scripts/parity.py   # butuh Go toolchain untuk membangun server pembandi
 
 ## Yang di-skip (Fase 0–4)
 
-UI SSR/template (Fase 5, digantikan SPA Vue), WebAuthn, OIDC, trusted header, Stripe, mail (verifikasi email, reset password via email), swagger, sentry, Postgres/MySQL, import WakaTime, relay WakaTime. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
+UI SSR/template (Fase 5, digantikan SPA Vue), WebAuthn, OIDC, trusted header, Stripe, mail (verifikasi email, reset password via email), swagger, sentry, import WakaTime, relay WakaTime. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
+
+## Dukungan multi-database (Fase 7)
+
+Backend mendukung tiga dialect lewat sqlx `AnyPool` (`src/db.rs`):
+
+- `sqlite3` (default): file path di `db.name`, migrasi `0001..0005` lewat tabel `_wakapi_migrations`; kolom bool `INTEGER`.
+- `postgres`: `db.name` DSN penuh (`postgres://user:pass@host:port/dbname`), DDL idempoten `migrations/any/postgres_schema.sql` dijalankan tiap startup, bool native `BOOLEAN`.
+- `mysql`: `db.name` DSN penuh (`mysql://user:pass@host:port/dbname`), DDL idempoten `migrations/any/mysql_schema.sql`, bool disimpan `SMALLINT` (Any driver tidak memetakan `TINYINT`/BOOLEAN MySQL).
+
+Contoh config:
+
+```yaml
+db:
+  dialect: mysql            # sqlite3 | postgres | mysql
+  name: mysql://wakapi:wakapi@127.0.0.1:33306/wakapi
+```
+
+Perbedaan dialek ditangani `crate::db::q()`: rewrite placeholder `?`→`$n` (Postgres), `INSERT OR IGNORE`→`ON CONFLICT DO NOTHING`/`INSERT IGNORE`, upsert `key_value`, backtick identifier MySQL, dan identifier reserved (`key`, `interval`, `by`, `lines`, `rank`) di-quote `"..."` di source SQL. Decode bool lintas dialect lewat `row_bool`/`row_opt_bool`.
+
+```bash
+# uji cepat via podman
+podman run -d --name wakapg -e POSTGRES_PASSWORD=wakapi -e POSTGRES_USER=wakapi -e POSTGRES_DB=wakapi -p 55432:5432 docker.io/library/postgres:16-alpine
+podman run -d --name wakamy -e MYSQL_ROOT_PASSWORD=wakapi -e MYSQL_DATABASE=wakapi -e MYSQL_USER=wakapi -e MYSQL_PASSWORD=wakapi -p 33306:3306 docker.io/library/mysql:8.4
+```
 
 ## Catatan ponytail
 
-- SQLite-only, tanpa AnyPool; koneksi pakai `SqlitePool`.
+- SQLite tetap jalur utama; Postgres/MySQL untuk uji coba. DDL non-sqlite tidak menjalankan migrasi inkremental — seluruh skema idempoten dibuat ulang tiap startup.
 - Hash heartbeat/duration memakai `DefaultHasher` (deterministik dalam satu build) untuk dedupe `INSERT OR IGNORE` / `group_hash`; bukan xxhash+hashstructure seperti Go.
 - Root UA deteksi sederhana; avatar SVG identicon deterministik (TODO library codeberg/avatars); badge renderer SVG minimal sendiri (TODO pixel-perfect).
 - Cache badge 1 jam dan cache activity 6 jam di-skip; leaderboard/metrics baca DB langsung tanpa cache.

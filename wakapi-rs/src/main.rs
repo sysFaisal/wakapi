@@ -1,6 +1,4 @@
 use axum::Router;
-use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 use wakapi_rs::config::Config;
 use wakapi_rs::routes::api;
@@ -43,51 +41,123 @@ async fn main() {
     tracing::info!("Wakapi-rs v{}", env!("CARGO_PKG_VERSION"));
     tracing::info!("starting with database dialect={}", config.db.dialect);
 
-    let options = SqliteConnectOptions::new()
-        .filename(&config.db.name)
-        .create_if_missing(true)
-        // WAL + busy timeout: concurrent readers with one writer (cron jobs)
-        // no longer raise `database is locked` (sqlx defaults to journal
-        // DELETE with busy_timeout 5s only on lock).
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .busy_timeout(std::time::Duration::from_secs(15));
+    // Multi-dialect pool (sqlite3 / postgres / mysql) via sqlx Any.
+    let dialect = wakapi_rs::db::Dialect::from_str(&config.db.dialect)
+        .unwrap_or_else(|e| panic!("{}", e));
+    wakapi_rs::db::set_dialect(dialect);
+    sqlx::any::install_default_drivers();
 
-    let pool: SqlitePool = SqlitePoolOptions::new()
+    let pool: sqlx::AnyPool = sqlx::any::AnyPoolOptions::new()
         .max_connections(config.db.max_conn)
-        .connect_with(options)
+        .connect(&wakapi_rs::db::connect_url(&config))
         .await
         .expect("failed to connect to database");
 
-    // A DB created by Go GORM already contains the full Phase 1 schema but has
-    // no sqlx migration table; skip migrations so ALTER TABLE in 0002 doesn't
-    // hit duplicate columns. Fresh/0001-seeded DBs still run sqlx migrations.
-    let has_sqlx_migrations: bool = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap_or(0)
-        > 0;
-    let has_users_location: bool = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'location'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap_or(0)
-        > 0;
-    if !has_sqlx_migrations && has_users_location {
-        tracing::info!("detected Go GORM schema, skipping sqlx migrations");
-        // Fase 2 tables are additive and GORM-compatible; ensure they exist on
-        // DBs initialized from Go or from the 0001+0002 parity seed.
-        sqlx::raw_sql(include_str!("../migrations/0003_durations_summaries.sql"))
+    // SQLite: enable WAL + busy timeout once the pool is up.
+    if dialect == wakapi_rs::db::Dialect::Sqlite {
+        wakapi_rs::db::query("PRAGMA journal_mode=WAL")
             .execute(&pool)
             .await
-            .expect("failed to ensure fase 2 tables");
-    } else {
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+            .expect("failed to set WAL mode");
+        wakapi_rs::db::query("PRAGMA busy_timeout=15000")
+            .execute(&pool)
             .await
-            .expect("failed to run migrations");
+            .expect("failed to set busy timeout");
+    }
+
+    match dialect {
+        wakapi_rs::db::Dialect::Sqlite => {
+            // Bookkeeping table: which migration versions are applied. We
+            // track versions ourselves (sqlx::migrate! panics on checksum
+            // drift when the SQL files are edited after a DB was migrated).
+            wakapi_rs::db::query(
+                "CREATE TABLE IF NOT EXISTS _wakapi_migrations \
+                 (version TEXT PRIMARY KEY, applied_at INTEGER)",
+            )
+            .execute(&pool)
+            .await
+            .expect("failed to create migration table");
+            // Versions recorded by the old sqlx runner count as applied.
+            if let Err(e) = wakapi_rs::db::query(
+                "INSERT OR IGNORE INTO _wakapi_migrations SELECT version, 0 FROM _sqlx_migrations",
+            )
+            .execute(&pool)
+            .await
+            {
+                tracing::warn!("could not import sqlx migrations: {e}");
+            }
+
+            // A DB created by Go GORM already contains the Phase 1 schema;
+            // our 0001/0002 CREATE/ALTER would fail, so mark them applied.
+            let has_users_location: bool = wakapi_rs::db::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'location'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0)
+                > 0;
+            let has_sqlx_migrations: bool = wakapi_rs::db::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0)
+                > 0;
+            if has_users_location && !has_sqlx_migrations {
+                tracing::info!("detected Go GORM schema, marking fase 1-2 migrations applied");
+                for v in ["0001", "0002"] {
+                    wakapi_rs::db::query("INSERT OR IGNORE INTO _wakapi_migrations VALUES (?, 0)")
+                        .bind(v)
+                        .execute(&pool)
+                        .await
+                        .expect("failed to record migration");
+                }
+            }
+
+            const MIGRATIONS: [(&str, &str); 5] = [
+                ("0001", include_str!("../migrations/0001_init.sql")),
+                ("0002", include_str!("../migrations/0002_phase1_core.sql")),
+                ("0003", include_str!("../migrations/0003_durations_summaries.sql")),
+                ("0004", include_str!("../migrations/0004_diagnostics.sql")),
+                ("0005", include_str!("../migrations/0005_leaderboard_items.sql")),
+            ];
+            for (version, sql) in MIGRATIONS {
+                let applied: i64 = wakapi_rs::db::query_scalar(
+                    "SELECT COUNT(*) FROM _wakapi_migrations WHERE version = ?",
+                )
+                .bind(version)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or(0);
+                if applied > 0 {
+                    continue;
+                }
+                sqlx::raw_sql(sql)
+                    .execute(&pool)
+                    .await
+                    .unwrap_or_else(|e| panic!("migration {version} failed: {e}"));
+                wakapi_rs::db::query("INSERT INTO _wakapi_migrations VALUES (?, ?)")
+                    .bind(version)
+                    .bind(chrono::Utc::now().timestamp())
+                    .execute(&pool)
+                    .await
+                    .expect("failed to record migration");
+                tracing::info!("applied migration {version}");
+            }
+        }
+        wakapi_rs::db::Dialect::Postgres | wakapi_rs::db::Dialect::Mysql => {
+            // Full idempotent schema DDL per dialect.
+            let ddl = match dialect {
+                wakapi_rs::db::Dialect::Postgres => {
+                    include_str!("../migrations/any/postgres_schema.sql")
+                }
+                _ => include_str!("../migrations/any/mysql_schema.sql"),
+            };
+            sqlx::raw_sql(ddl)
+                .execute(&pool)
+                .await
+                .expect("failed to run dialect schema DDL");
+        }
     }
 
     let state = AppState::new(config.clone(), pool);

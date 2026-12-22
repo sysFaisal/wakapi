@@ -1,21 +1,21 @@
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::errors::AppError;
 use crate::models::Alias;
 
 #[derive(Clone)]
 pub struct AliasRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl AliasRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
     pub async fn get_all(&self) -> Result<Vec<Alias>, AppError> {
-        let rows = sqlx::query_as::<_, Alias>(
-            "SELECT id, type, user_id, key, value FROM aliases ORDER BY id ASC",
+        let rows = crate::db::query_as::<Alias, _>(
+            "SELECT id, type, user_id, \"key\", value FROM aliases ORDER BY id ASC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -26,8 +26,8 @@ impl AliasRepository {
         if user_id.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query_as::<_, Alias>(
-            "SELECT id, type, user_id, key, value FROM aliases \
+        let rows = crate::db::query_as::<Alias, _>(
+            "SELECT id, type, user_id, \"key\", value FROM aliases \
              WHERE user_id = ? ORDER BY id ASC",
         )
         .bind(user_id)
@@ -44,8 +44,8 @@ impl AliasRepository {
         if user_id.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query_as::<_, Alias>(
-            "SELECT id, type, user_id, key, value FROM aliases \
+        let rows = crate::db::query_as::<Alias, _>(
+            "SELECT id, type, user_id, \"key\", value FROM aliases \
              WHERE user_id = ? AND type = ? ORDER BY id ASC",
         )
         .bind(user_id)
@@ -64,9 +64,9 @@ impl AliasRepository {
         if user_id.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query_as::<_, Alias>(
-            "SELECT id, type, user_id, key, value FROM aliases \
-             WHERE user_id = ? AND key = ? AND type = ? ORDER BY id ASC",
+        let rows = crate::db::query_as::<Alias, _>(
+            "SELECT id, type, user_id, \"key\", value FROM aliases \
+             WHERE user_id = ? AND \"key\" = ? AND type = ? ORDER BY id ASC",
         )
         .bind(user_id)
         .bind(key)
@@ -80,7 +80,7 @@ impl AliasRepository {
 impl AliasRepository {
     /// Go `AliasRepository.Insert`.
     pub async fn insert(&self, alias: &Alias) -> Result<(), AppError> {
-        sqlx::query("INSERT INTO aliases (type, user_id, key, value) VALUES (?, ?, ?, ?)")
+        crate::db::query("INSERT INTO aliases (type, user_id, \"key\", value) VALUES (?, ?, ?, ?)")
             .bind(alias.r#type)
             .bind(&alias.user_id)
             .bind(&alias.key)
@@ -97,7 +97,7 @@ impl AliasRepository {
             return Ok(());
         }
         for id in ids {
-            sqlx::query("DELETE FROM aliases WHERE id = ?")
+            crate::db::query("DELETE FROM aliases WHERE id = ?")
                 .bind(id)
                 .execute(&self.pool)
                 .await?;

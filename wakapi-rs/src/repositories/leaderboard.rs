@@ -1,12 +1,12 @@
-use sqlx::AssertSqlSafe;
-use sqlx::SqlitePool;
+
+use sqlx::AnyPool;
 
 use crate::errors::AppError;
 use crate::models::LeaderboardItemRanked;
 
 #[derive(Clone)]
 pub struct LeaderboardRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 /// Row shape for inserts; id/created_at are assigned by the DB/insert.
@@ -19,20 +19,20 @@ pub struct NewLeaderboardItem {
 }
 
 impl LeaderboardRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
     /// Mirrors Go CountUsers(true): distinct users with total > 0.
     pub async fn count_users(&self, exclude_zero: bool) -> Result<i64, AppError> {
         let n: i64 = if exclude_zero {
-            sqlx::query_scalar(
+            crate::db::query_scalar(
                 "SELECT COUNT(DISTINCT user_id) FROM leaderboard_items WHERE total > 0",
             )
             .fetch_one(&self.pool)
             .await?
         } else {
-            sqlx::query_scalar("SELECT COUNT(DISTINCT user_id) FROM leaderboard_items")
+            crate::db::query_scalar("SELECT COUNT(DISTINCT user_id) FROM leaderboard_items")
                 .fetch_one(&self.pool)
                 .await?
         };
@@ -57,17 +57,17 @@ impl LeaderboardRepository {
         // ponytail: intervals/by are internal constants here (caller only
         // passes the configured scope aliases and SummaryLanguage=1), and
         // every value is bound, so AssertSqlSafe is just the escape hatch.
-        let sql = AssertSqlSafe(format!(
+        let sql = crate::db::qf(format!(
             "SELECT * FROM (\
-                 SELECT *, rank() over (partition by lower(key) order by total desc) AS \"rank\" \
+                 SELECT *, rank() over (partition by lower(\"key\") order by total desc) AS \"rank\" \
                  FROM leaderboard_items \
                  WHERE \"interval\" IN ({}) AND {}\
-             ) \
+             ) AS ranked \
              WHERE (? <= 0 OR \"rank\" <= ?) AND \"rank\" > ? \
              ORDER BY \"rank\" ASC, total DESC, user_id ASC",
             placeholders, by_clause
         ));
-        let mut q = sqlx::query_as::<_, LeaderboardItemRanked>(sql);
+        let mut q = crate::db::query_as::<LeaderboardItemRanked, _>(sql.0);
         for iv in intervals {
             q = q.bind(iv.clone());
         }
@@ -94,17 +94,17 @@ impl LeaderboardRepository {
             Some(_) => "\"by\" = ?",
             None => "\"by\" IS NULL",
         };
-        let sql = AssertSqlSafe(format!(
+        let sql = crate::db::qf(format!(
             "SELECT * FROM (\
-                 SELECT *, rank() over (partition by lower(key) order by total desc) AS \"rank\" \
+                 SELECT *, rank() over (partition by lower(\"key\") order by total desc) AS \"rank\" \
                  FROM leaderboard_items \
                  WHERE \"interval\" IN ({}) AND {}\
-             ) \
+             ) AS ranked \
              WHERE user_id = ? \
              ORDER BY \"rank\" ASC, total DESC",
             placeholders, by_clause
         ));
-        let mut q = sqlx::query_as::<_, LeaderboardItemRanked>(sql);
+        let mut q = crate::db::query_as::<LeaderboardItemRanked, _>(sql.0);
         for iv in intervals {
             q = q.bind(iv.clone());
         }
@@ -123,9 +123,9 @@ impl LeaderboardRepository {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = self.pool.begin().await?;
         for it in items {
-            sqlx::query(
+            crate::db::query(
                 "INSERT OR IGNORE INTO leaderboard_items \
-                 (user_id, \"interval\", \"by\", total, key, created_at) \
+                 (user_id, \"interval\", \"by\", total, \"key\", created_at) \
                  VALUES (?, ?, ?, ?, ?, ?)",
             )
             .bind(&it.user_id)
@@ -148,7 +148,7 @@ impl LeaderboardRepository {
         user_id: &str,
         interval: &str,
     ) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM leaderboard_items WHERE user_id = ? AND \"interval\" = ?")
+        crate::db::query("DELETE FROM leaderboard_items WHERE user_id = ? AND \"interval\" = ?")
             .bind(user_id)
             .bind(interval)
             .execute(&self.pool)

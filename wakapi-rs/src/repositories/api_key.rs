@@ -1,15 +1,15 @@
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::errors::AppError;
 use crate::models::ApiKey;
 
 #[derive(Clone)]
 pub struct ApiKeyRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl ApiKeyRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
@@ -18,7 +18,7 @@ impl ApiKeyRepository {
         if user_id.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query_as::<_, ApiKey>(
+        let rows = crate::db::query_as::<ApiKey, _>(
             "SELECT api_key, user_id, read_only, label FROM api_keys WHERE user_id = ?",
         )
         .bind(user_id)
@@ -32,7 +32,7 @@ impl ApiKeyRepository {
         if key.api_key.is_empty() || key.label.clone().unwrap_or_default().is_empty() {
             return Err(AppError::BadRequest("invalid API key".to_string()));
         }
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO api_keys (api_key, user_id, read_only, label) VALUES (?, ?, ?, ?)",
         )
         .bind(&key.api_key)
@@ -46,7 +46,7 @@ impl ApiKeyRepository {
 
     /// Go `ApiKeyRepository.Delete` (by key value).
     pub async fn delete(&self, api_key: &str) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM api_keys WHERE api_key = ?")
+        crate::db::query("DELETE FROM api_keys WHERE api_key = ?")
             .bind(api_key)
             .execute(&self.pool)
             .await?;

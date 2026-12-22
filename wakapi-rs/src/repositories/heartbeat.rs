@@ -1,15 +1,15 @@
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{AnyPool, Transaction};
 
 use crate::errors::AppError;
 use crate::models::Heartbeat;
 
 #[derive(Clone)]
 pub struct HeartbeatRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl HeartbeatRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
@@ -17,13 +17,13 @@ impl HeartbeatRepository {
         if heartbeats.is_empty() {
             return Ok(());
         }
-        let mut tx: Transaction<'_, Sqlite> = self.pool.begin().await?;
+        let mut tx: Transaction<'_, sqlx::Any> = self.pool.begin().await?;
         for hb in heartbeats {
-            sqlx::query(
+            crate::db::query(
                 r#"INSERT OR IGNORE INTO heartbeats (
                     user_id, entity, type, category, project, branch, language, is_write,
                     editor, ai_model, operating_system, machine, user_agent, time, hash,
-                    origin, origin_id, created_at, lines, line_no, cursorpos, line_deletions,
+                    origin, origin_id, created_at, "lines", line_no, cursorpos, line_deletions,
                     line_additions, project_root_count, ai_line_changes, ai_session,
                     ai_input_tokens, ai_output_tokens, ai_cached_input_tokens,
                     ai_prompt_length, human_line_changes
@@ -76,7 +76,7 @@ impl HeartbeatRepository {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<Vec<Heartbeat>, AppError> {
-        let rows = sqlx::query_as::<_, Heartbeat>(
+        let rows = crate::db::query_as::<Heartbeat, _>(
             "SELECT * FROM heartbeats \
              WHERE user_id = ? AND time >= ? AND time < ? \
              ORDER BY time ASC, id ASC",
@@ -92,7 +92,7 @@ impl HeartbeatRepository {
     /// Mirrors Go HeartbeatRepository.GetEntitySetByUser for project dimension.
     pub async fn distinct_projects(&self, user_id: &str) -> Result<Vec<String>, AppError> {
         let rows: Vec<Option<String>> =
-            sqlx::query_scalar("SELECT DISTINCT project FROM heartbeats WHERE user_id = ?")
+            crate::db::query_scalar("SELECT DISTINCT project FROM heartbeats WHERE user_id = ?")
                 .bind(user_id)
                 .fetch_all(&self.pool)
                 .await?;
@@ -115,7 +115,7 @@ impl HeartbeatRepository {
         operating_system: Option<&str>,
         machine: Option<&str>,
     ) -> Result<Vec<Heartbeat>, AppError> {
-        let q = sqlx::query_as::<_, Heartbeat>(
+        let q = crate::db::query_as::<Heartbeat, _>(
             "SELECT * FROM heartbeats \
              WHERE user_id = ? AND time >= ? AND time < ? \
              AND (? IS NULL OR project = ?) \
@@ -144,7 +144,7 @@ impl HeartbeatRepository {
 
     pub async fn get_latest_time(&self, user_id: &str) -> Result<Option<i64>, AppError> {
         let t: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(time) FROM heartbeats WHERE user_id = ?")
+            crate::db::query_scalar("SELECT MAX(time) FROM heartbeats WHERE user_id = ?")
                 .bind(user_id)
                 .fetch_one(&self.pool)
                 .await?;
@@ -155,7 +155,7 @@ impl HeartbeatRepository {
     /// Returns None when the user has no heartbeats (Go returns a zero struct
     /// without error; callers there then fill zero values).
     pub async fn get_latest_by_user(&self, user_id: &str) -> Result<Option<Heartbeat>, AppError> {
-        let row = sqlx::query_as::<_, Heartbeat>(
+        let row = crate::db::query_as::<Heartbeat, _>(
             "SELECT * FROM heartbeats WHERE user_id = ? ORDER BY time DESC LIMIT 1",
         )
         .bind(user_id)
@@ -187,7 +187,7 @@ impl HeartbeatRepository {
             Option<String>,
             Option<i64>,
             Option<i64>,
-        )> = sqlx::query_as(
+        )> = crate::db::query_as(
             "SELECT user_agent, operating_system, editor, ai_model, MIN(time), MAX(time) \
                  FROM heartbeats WHERE user_id = ? AND user_agent IS NOT NULL AND user_agent != '' \
                  GROUP BY user_agent, operating_system, editor, ai_model",
@@ -219,7 +219,7 @@ impl HeartbeatRepository {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<Vec<(String, i64, i64, i64, String)>, AppError> {
-        let rows: Vec<(String, i64, i64, i64, String)> = sqlx::query_as(
+        let rows: Vec<(String, i64, i64, i64, String)> = crate::db::query_as(
             "WITH lang_grouped AS (\
                  SELECT project, language, COUNT(*) AS lang_cnt, MIN(time) AS lang_min, MAX(time) AS lang_max \
                  FROM heartbeats \
@@ -247,7 +247,7 @@ impl HeartbeatRepository {
 
     /// Mirrors Go HeartbeatRepository.Count (exact COUNT on SQLite).
     pub async fn count(&self) -> Result<i64, AppError> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats")
+        let n: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM heartbeats")
             .fetch_one(&self.pool)
             .await?;
         Ok(n)
@@ -260,7 +260,7 @@ impl HeartbeatRepository {
         user_id: &str,
         t_ms: i64,
     ) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM heartbeats WHERE user_id = ? AND time <= ?")
+        crate::db::query("DELETE FROM heartbeats WHERE user_id = ? AND time <= ?")
             .bind(user_id)
             .bind(t_ms)
             .execute(&self.pool)
@@ -270,7 +270,7 @@ impl HeartbeatRepository {
 
     /// Mirrors Go HeartbeatRepository.CountByUser.
     pub async fn count_by_user(&self, user_id: &str) -> Result<i64, AppError> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE user_id = ?")
+        let n: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE user_id = ?")
             .bind(user_id)
             .fetch_one(&self.pool)
             .await?;
@@ -289,12 +289,12 @@ impl HeartbeatRepository {
         let placeholders = vec!["?"; user_ids.len()].join(",");
         // ponytail: placeholders are internal constants (one per user id);
         // every value is bound, so AssertSqlSafe is just the escape hatch.
-        let sql = sqlx::AssertSqlSafe(format!(
+        let sql: sqlx::AssertSqlSafe<String> = crate::db::qf(format!(
             "SELECT user_id, COUNT(id) FROM heartbeats \
              WHERE user_id IN ({}) GROUP BY user_id",
             placeholders
         ));
-        let mut q = sqlx::query_as::<_, (String, i64)>(sql);
+        let mut q = crate::db::query_as::<(String, i64), _>(sql.0);
         for uid in user_ids {
             q = q.bind(uid.clone());
         }
@@ -303,7 +303,7 @@ impl HeartbeatRepository {
 
     pub async fn get_first_all(&self) -> Result<Vec<(String, i64)>, AppError> {
         let rows: Vec<(String, Option<i64>)> =
-            sqlx::query_as("SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id")
+            crate::db::query_as("SELECT user_id, MIN(time) FROM heartbeats GROUP BY user_id")
                 .fetch_all(&self.pool)
                 .await?;
         Ok(rows

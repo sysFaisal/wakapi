@@ -256,10 +256,13 @@ async fn signup(
             resp
         }
         Ok((_, false)) => json_err(StatusCode::CONFLICT, "user already existing"),
-        Err(_) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "failed to create new user",
-        ),
+        Err(e) => {
+            tracing::error!("signup create_or_get failed: {e}");
+            json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to create new user",
+            )
+        }
     }
 }
 

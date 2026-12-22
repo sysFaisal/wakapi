@@ -1,21 +1,21 @@
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::errors::AppError;
 use crate::models::KeyStringValue;
 
 #[derive(Clone)]
 pub struct KeyValueRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl KeyValueRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
     pub async fn get_all(&self) -> Result<Vec<KeyStringValue>, AppError> {
-        let rows = sqlx::query_as::<_, KeyStringValue>(
-            "SELECT key, value FROM key_string_values ORDER BY key ASC",
+        let rows = crate::db::query_as::<KeyStringValue, _>(
+            "SELECT \"key\", value FROM key_string_values ORDER BY \"key\" ASC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -23,8 +23,8 @@ impl KeyValueRepository {
     }
 
     pub async fn get(&self, key: &str) -> Result<Option<KeyStringValue>, AppError> {
-        let row = sqlx::query_as::<_, KeyStringValue>(
-            "SELECT key, value FROM key_string_values WHERE key = ? LIMIT 1",
+        let row = crate::db::query_as::<KeyStringValue, _>(
+            "SELECT \"key\", value FROM key_string_values WHERE \"key\" = ? LIMIT 1",
         )
         .bind(key)
         .fetch_optional(&self.pool)
@@ -33,9 +33,9 @@ impl KeyValueRepository {
     }
 
     pub async fn set(&self, key: &str, value: &str) -> Result<(), AppError> {
-        sqlx::query(
-            "INSERT INTO key_string_values (key, value) VALUES (?, ?) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        crate::db::query(
+            "INSERT INTO key_string_values (\"key\", value) VALUES (?, ?) \
+             ON CONFLICT(\"key\") DO UPDATE SET \"value\" = excluded.\"value\"",
         )
         .bind(key)
         .bind(value)
@@ -45,7 +45,7 @@ impl KeyValueRepository {
     }
 
     pub async fn delete(&self, key: &str) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM key_string_values WHERE key = ?")
+        crate::db::query("DELETE FROM key_string_values WHERE \"key\" = ?")
             .bind(key)
             .execute(&self.pool)
             .await?;

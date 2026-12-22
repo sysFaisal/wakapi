@@ -14,7 +14,7 @@ struct HealthResponse {
 }
 
 pub async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let db_status = if sqlx::query("SELECT 1").execute(&state.pool).await.is_ok() {
+    let db_status = if crate::db::query("SELECT 1").execute(&state.pool).await.is_ok() {
         1
     } else {
         0

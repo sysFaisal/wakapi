@@ -279,9 +279,9 @@ impl Config {
                 *v = "unknown".to_string();
             }
         }
-        if cfg.db.dialect != "sqlite3" {
+        if !matches!(cfg.db.dialect.as_str(), "sqlite3" | "postgres" | "mysql") {
             return Err(format!(
-                "unsupported db dialect '{}': only sqlite3 is supported in Phase 0",
+                "unsupported db dialect '{}': sqlite3, postgres, mysql",
                 cfg.db.dialect
             ));
         }

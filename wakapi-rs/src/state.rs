@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::config::Config;
 use crate::repositories::alias::AliasRepository;
@@ -31,7 +31,7 @@ use crate::utils::rate_limit::RateLimiter;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
-    pub pool: SqlitePool,
+    pub pool: AnyPool,
     pub users: UserService,
     pub heartbeats: HeartbeatService,
     pub aliases: AliasService,
@@ -54,7 +54,7 @@ impl AppState {
         self.config.public_hostname("wakapi")
     }
 
-    pub fn new(config: Config, pool: SqlitePool) -> Self {
+    pub fn new(config: Config, pool: AnyPool) -> Self {
         let user_repo = UserRepository::new(pool.clone());
         let heartbeat_repo = HeartbeatRepository::new(pool.clone());
         let alias_repo = AliasRepository::new(pool.clone());

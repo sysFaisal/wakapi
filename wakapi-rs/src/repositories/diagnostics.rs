@@ -1,20 +1,20 @@
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::errors::AppError;
 use crate::models::Diagnostics;
 
 #[derive(Clone)]
 pub struct DiagnosticsRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl DiagnosticsRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
     pub async fn insert(&self, d: &Diagnostics) -> Result<(), AppError> {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO diagnostics (platform, architecture, plugin, cli_version, logs, stacktrace) \
              VALUES (?, ?, ?, ?, ?, ?)",
         )

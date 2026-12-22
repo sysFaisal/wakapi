@@ -86,11 +86,34 @@ impl HousekeepingService {
         Ok(())
     }
 
-    /// Mirrors Go runVacuumOrOptimizeDatabase (SQLite: VACUUM).
+    /// Mirrors Go runVacuumOrOptimizeDatabase (SQLite/Postgres: VACUUM,
+    /// MySQL: OPTIMIZE TABLE).
     pub async fn vacuum(state: &AppState) -> Result<(), AppError> {
-        sqlx::query("VACUUM")
-            .execute(&state.pool)
-            .await?;
+        match crate::db::dialect() {
+            crate::db::Dialect::Mysql => {
+                for table in [
+                    "users",
+                    "api_keys",
+                    "aliases",
+                    "language_mappings",
+                    "project_labels",
+                    "key_string_values",
+                    "heartbeats",
+                    "durations",
+                    "summaries",
+                    "summary_items",
+                    "diagnostics",
+                    "leaderboard_items",
+                ] {
+                    crate::db::query(format!("OPTIMIZE TABLE {table}"))
+                        .execute(&state.pool)
+                        .await?;
+                }
+            }
+            _ => {
+                crate::db::query("VACUUM").execute(&state.pool).await?;
+            }
+        }
         Ok(())
     }
 }

@@ -1,20 +1,20 @@
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::errors::AppError;
 use crate::models::ProjectLabel;
 
 #[derive(Clone)]
 pub struct ProjectLabelRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl ProjectLabelRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
     pub async fn get_all(&self) -> Result<Vec<ProjectLabel>, AppError> {
-        let rows = sqlx::query_as::<_, ProjectLabel>(
+        let rows = crate::db::query_as::<ProjectLabel, _>(
             "SELECT id, user_id, project_key, label FROM project_labels ORDER BY id ASC",
         )
         .fetch_all(&self.pool)
@@ -26,7 +26,7 @@ impl ProjectLabelRepository {
         if user_id.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query_as::<_, ProjectLabel>(
+        let rows = crate::db::query_as::<ProjectLabel, _>(
             "SELECT id, user_id, project_key, label FROM project_labels \
              WHERE user_id = ? ORDER BY id ASC",
         )
@@ -40,7 +40,7 @@ impl ProjectLabelRepository {
 impl ProjectLabelRepository {
     /// Go `ProjectLabelRepository.Insert`.
     pub async fn insert(&self, label: &ProjectLabel) -> Result<(), AppError> {
-        sqlx::query("INSERT INTO project_labels (user_id, project_key, label) VALUES (?, ?, ?)")
+        crate::db::query("INSERT INTO project_labels (user_id, project_key, label) VALUES (?, ?, ?)")
             .bind(&label.user_id)
             .bind(label.project_key.clone().unwrap_or_default())
             .bind(label.label.clone().unwrap_or_default())
@@ -51,7 +51,7 @@ impl ProjectLabelRepository {
 
     /// Go `ProjectLabelRepository.Delete`.
     pub async fn delete(&self, id: i64) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM project_labels WHERE id = ?")
+        crate::db::query("DELETE FROM project_labels WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
             .await?;

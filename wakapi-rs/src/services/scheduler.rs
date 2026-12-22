@@ -23,11 +23,17 @@ fn job_queue() -> (std::sync::mpsc::Sender<Job>, std::sync::mpsc::Receiver<Job>)
 
 pub async fn schedule(state: AppState) {
     let (tx, rx) = job_queue();
-    // Single consumer: executes job futures one at a time.
+    // Single consumer: executes job futures one at a time. Each job runs in
+    // its own tokio task so a panic or stuck job cannot kill the consumer.
     tokio::spawn(async move {
         loop {
             match rx.recv() {
-                Ok(job) => job().await,
+                Ok(job) => {
+                    let handle = tokio::spawn(async move { job().await });
+                    if let Err(e) = handle.await {
+                        tracing::error!("scheduled job panicked: {e}");
+                    }
+                }
                 Err(_) => return, // sender dropped: server shutting down
             }
         }

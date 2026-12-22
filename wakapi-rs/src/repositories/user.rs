@@ -1,20 +1,20 @@
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::errors::AppError;
 use crate::models::User;
 
 #[derive(Clone)]
 pub struct UserRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl UserRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
     pub async fn find_by_user_api_key(&self, key: &str) -> Result<Option<User>, AppError> {
-        let user = sqlx::query_as::<_, User>(
+        let user = crate::db::query_as::<User, _>(
             "SELECT id, api_key, email, password, location, start_of_week, created_at, \
              last_logged_in_at, share_data_max_days, share_editors, share_languages, \
              share_projects, share_oss, share_machines, share_labels, share_activity_chart, \
@@ -36,7 +36,7 @@ impl UserRepository {
         key: &str,
         require_full_access: bool,
     ) -> Result<Option<User>, AppError> {
-        let user = sqlx::query_as::<_, User>(
+        let user = crate::db::query_as::<User, _>(
             "SELECT u.id, u.api_key, u.email, u.password, u.location, u.start_of_week, \
              u.created_at, u.last_logged_in_at, u.share_data_max_days, u.share_editors, \
              u.share_languages, u.share_projects, u.share_oss, u.share_machines, \
@@ -58,7 +58,7 @@ impl UserRepository {
     }
 
     pub async fn set_has_data(&self, user_id: &str) -> Result<(), AppError> {
-        sqlx::query("UPDATE users SET has_data = 1 WHERE id = ?")
+        crate::db::query("UPDATE users SET has_data = TRUE WHERE id = ?")
             .bind(user_id)
             .execute(&self.pool)
             .await?;
@@ -69,7 +69,7 @@ impl UserRepository {
         if email.is_empty() {
             return Ok(None);
         }
-        let user = sqlx::query_as::<_, User>(
+        let user = crate::db::query_as::<User, _>(
             "SELECT id, api_key, email, password, location, start_of_week, created_at, \
              last_logged_in_at, share_data_max_days, share_editors, share_languages, \
              share_projects, share_oss, share_machines, share_labels, share_activity_chart, \
@@ -111,7 +111,7 @@ impl UserRepository {
             .clone()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "local".to_string());
-        let result = sqlx::query(
+        let result = crate::db::query(
             "INSERT INTO users (id, api_key, email, password, location, start_of_week, \
              created_at, last_logged_in_at, has_data, is_admin, invited_by, auth_type, sub, \
              webauthn_id, heartbeats_timeout_sec) \
@@ -149,7 +149,7 @@ impl UserRepository {
         let b = |v: Option<bool>| v.unwrap_or(false);
         let email = user.email.clone().filter(|e| !e.is_empty());
         let sub = user.sub.clone().filter(|e| !e.is_empty());
-        sqlx::query(
+        crate::db::query(
             "UPDATE users SET api_key = ?, password = ?, email = ?, last_logged_in_at = ?, \
              share_data_max_days = ?, share_editors = ?, share_languages = ?, share_oss = ?, \
              share_projects = ?, share_machines = ?, share_labels = ?, share_activity_chart = ?, \
@@ -201,7 +201,7 @@ impl UserRepository {
     }
 
     pub async fn find_by_id(&self, id: &str) -> Result<Option<User>, AppError> {
-        let user = sqlx::query_as::<_, User>(
+        let user = crate::db::query_as::<User, _>(
             "SELECT id, api_key, email, password, location, start_of_week, created_at, \
              last_logged_in_at, share_data_max_days, share_editors, share_languages, \
              share_projects, share_oss, share_machines, share_labels, share_activity_chart, \
@@ -220,7 +220,7 @@ impl UserRepository {
 
     /// Mirrors Go UserRepository.Count.
     pub async fn count(&self) -> Result<i64, AppError> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        let n: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM users")
             .fetch_one(&self.pool)
             .await?;
         Ok(n)
@@ -229,7 +229,7 @@ impl UserRepository {
     /// Mirrors Go UserRepository.GetByLastActiveAfter (users whose latest
     /// heartbeat time is >= min_ms). Go loads the full user rows via GetByIds.
     pub async fn get_by_last_active_after(&self, min_ms: i64) -> Result<Vec<User>, AppError> {
-        let ids: Vec<String> = sqlx::query_scalar(
+        let ids: Vec<String> = crate::db::query_scalar(
             "SELECT user_id FROM (\
                  SELECT user_id, MAX(time) AS mt FROM heartbeats GROUP BY user_id \
              ) WHERE mt >= ?",
@@ -242,11 +242,11 @@ impl UserRepository {
         }
         let placeholders = vec!["?"; ids.len()].join(",");
         // ponytail: placeholders are internal constants; values are bound.
-        let sql = sqlx::AssertSqlSafe(format!(
+        let sql: sqlx::AssertSqlSafe<String> = crate::db::qf(format!(
             "SELECT * FROM users WHERE id IN ({}) ORDER BY id ASC",
             placeholders
         ));
-        let mut q = sqlx::query_as::<_, User>(sql);
+        let mut q = crate::db::query_as::<User, _>(sql.0);
         for id in &ids {
             q = q.bind(id.clone());
         }
@@ -254,7 +254,7 @@ impl UserRepository {
     }
 
     pub async fn get_all(&self) -> Result<Vec<User>, AppError> {
-        let rows = sqlx::query_as::<_, User>("SELECT * FROM users ORDER BY id ASC")
+        let rows = crate::db::query_as::<User, _>("SELECT * FROM users ORDER BY id ASC")
             .fetch_all(&self.pool)
             .await?;
         Ok(rows)
@@ -263,7 +263,7 @@ impl UserRepository {
     /// Mirrors Go GetAllByLeaderboard: users opted in (or out) of the public
     /// leaderboard.
     pub async fn get_all_by_leaderboard(&self, enabled: bool) -> Result<Vec<User>, AppError> {
-        let rows = sqlx::query_as::<_, User>(
+        let rows = crate::db::query_as::<User, _>(
             "SELECT * FROM users WHERE public_leaderboard = ? ORDER BY id ASC",
         )
         .bind(enabled)
@@ -274,7 +274,7 @@ impl UserRepository {
 
     /// Mirrors Go UserRepository.DeleteUser (cascades via FK).
     pub async fn delete_user(&self, user_id: &str) -> Result<(), AppError> {
-        sqlx::query("DELETE FROM users WHERE id = ?")
+        crate::db::query("DELETE FROM users WHERE id = ?")
             .bind(user_id)
             .execute(&self.pool)
             .await?;

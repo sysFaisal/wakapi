@@ -90,7 +90,10 @@ pub async fn try_optional_user(state: &AppState, headers: &axum::http::HeaderMap
                 STANDARD
                     .decode(split[1])
                     .ok()
-                    .and_then(|b| String::from_utf8(b).ok().map(|s| s.trim().to_string()))
+                    .and_then(|b| String::from_utf8(b).ok())
+                    // Mirror Go r.BasicAuth(): use the username part of
+                    // "key:password"-style credentials.
+                    .map(|s| s.split(':').next().unwrap_or("").trim().to_string())
             } else {
                 None
             }
@@ -167,7 +170,11 @@ fn extract_header_key(parts: &Parts) -> Option<String> {
     }
     let decoded = STANDARD.decode(split[1]).ok()?;
     let key = String::from_utf8(decoded).ok()?;
-    Some(key.trim().to_string())
+    // Go r.BasicAuth(): credentials are "username:password" where wakatime
+    // clients put the API key in the username slot — take the part before
+    // the colon when one is present.
+    let key = key.split(':').next().unwrap_or("").trim().to_string();
+    Some(key)
 }
 
 fn extract_query_key(parts: &Parts) -> Option<String> {

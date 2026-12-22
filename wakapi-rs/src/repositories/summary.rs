@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
+use sqlx::{AnyPool, FromRow, Transaction};
 
 use crate::errors::AppError;
 use crate::models::{
@@ -34,26 +34,47 @@ struct LastUserRow {
 
 #[derive(Clone)]
 pub struct SummaryRepository {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl SummaryRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 
     pub async fn insert(&self, summary: &SummaryData) -> Result<i64, AppError> {
-        let mut tx: Transaction<'_, Sqlite> = self.pool.begin().await?;
-        let res = sqlx::query(
-            "INSERT INTO summaries (user_id, from_time, to_time, num_heartbeats) VALUES (?, ?, ?, ?)",
-        )
-        .bind(&summary.user_id)
-        .bind(summary.from_ms)
-        .bind(summary.to_ms)
-        .bind(summary.num_heartbeats)
-        .execute(&mut *tx)
-        .await?;
-        let summary_id = res.last_insert_rowid();
+        let mut tx: Transaction<'_, sqlx::Any> = self.pool.begin().await?;
+        let summary_id: i64 = match crate::db::dialect() {
+            // SQLite & Postgres: RETURNING id on the INSERT.
+            crate::db::Dialect::Sqlite | crate::db::Dialect::Postgres => {
+                crate::db::query_scalar(
+                    "INSERT INTO summaries (user_id, from_time, to_time, num_heartbeats) \
+                     VALUES (?, ?, ?, ?) RETURNING id",
+                )
+                .bind(&summary.user_id)
+                .bind(summary.from_ms)
+                .bind(summary.to_ms)
+                .bind(summary.num_heartbeats)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+            // MySQL: LAST_INSERT_ID() within the same transaction.
+            crate::db::Dialect::Mysql => {
+                crate::db::query(
+                    "INSERT INTO summaries (user_id, from_time, to_time, num_heartbeats) \
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(&summary.user_id)
+                .bind(summary.from_ms)
+                .bind(summary.to_ms)
+                .bind(summary.num_heartbeats)
+                .execute(&mut *tx)
+                .await?;
+                crate::db::query_scalar("SELECT LAST_INSERT_ID()")
+                    .fetch_one(&mut *tx)
+                    .await?
+            }
+        };
 
         // Labels, branches and entities are not persisted in Go either.
         let groups: [(u8, &Vec<SummaryItem>); 6] = [
@@ -66,8 +87,8 @@ impl SummaryRepository {
         ];
         for (t, items) in groups {
             for item in items {
-                sqlx::query(
-                    "INSERT INTO summary_items (summary_id, type, key, total) VALUES (?, ?, ?, ?)",
+                crate::db::query(
+                    "INSERT INTO summary_items (summary_id, type, \"key\", total) VALUES (?, ?, ?, ?)",
                 )
                 .bind(summary_id)
                 .bind(t as i64)
@@ -87,7 +108,7 @@ impl SummaryRepository {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<Vec<SummaryData>, AppError> {
-        let rows = sqlx::query_as::<_, SummaryRow>(
+        let rows = crate::db::query_as::<SummaryRow, _>(
             "SELECT id, user_id, from_time, to_time, COALESCE(num_heartbeats, 0) AS num_heartbeats \
              FROM summaries WHERE user_id = ? AND from_time >= ? AND to_time <= ? \
              ORDER BY from_time ASC",
@@ -111,8 +132,8 @@ impl SummaryRepository {
             .collect();
 
         // Go populateItems only loads items for summaries with num_heartbeats > 0.
-        let items = sqlx::query_as::<_, ItemRow>(
-            "SELECT si.summary_id, si.type, COALESCE(si.key, '') AS key, COALESCE(si.total, 0) AS total \
+        let items = crate::db::query_as::<ItemRow, _>(
+            "SELECT si.summary_id, si.type, COALESCE(si.\"key\", '') AS \"key\", COALESCE(si.total, 0) AS total \
              FROM summary_items si INNER JOIN summaries s ON si.summary_id = s.id \
              WHERE s.user_id = ? AND s.from_time >= ? AND s.to_time <= ? \
              AND COALESCE(s.num_heartbeats, 0) > 0 ORDER BY si.id ASC",
@@ -152,7 +173,7 @@ impl SummaryRepository {
     }
 
     pub async fn get_last_by_user(&self) -> Result<HashMap<String, i64>, AppError> {
-        let rows = sqlx::query_as::<_, LastUserRow>(
+        let rows = crate::db::query_as::<LastUserRow, _>(
             "SELECT u.id AS user_id, MAX(s.to_time) AS time FROM users u \
              LEFT JOIN summaries s ON u.id = s.user_id GROUP BY u.id",
         )
@@ -166,7 +187,7 @@ impl SummaryRepository {
 
     pub async fn get_last_by_single_user(&self, user_id: &str) -> Result<Option<i64>, AppError> {
         let t: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(to_time) FROM summaries WHERE user_id = ?")
+            crate::db::query_scalar("SELECT MAX(to_time) FROM summaries WHERE user_id = ?")
                 .bind(user_id)
                 .fetch_one(&self.pool)
                 .await?;
@@ -175,13 +196,13 @@ impl SummaryRepository {
 
     pub async fn delete_by_user(&self, user_id: &str) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        crate::db::query(
             "DELETE FROM summary_items WHERE summary_id IN (SELECT id FROM summaries WHERE user_id = ?)",
         )
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM summaries WHERE user_id = ?")
+        crate::db::query("DELETE FROM summaries WHERE user_id = ?")
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
@@ -191,7 +212,7 @@ impl SummaryRepository {
 
     pub async fn delete_by_user_before(&self, user_id: &str, t_ms: i64) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        crate::db::query(
             "DELETE FROM summary_items WHERE summary_id IN \
              (SELECT id FROM summaries WHERE user_id = ? AND to_time <= ?)",
         )
@@ -199,7 +220,7 @@ impl SummaryRepository {
         .bind(t_ms)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM summaries WHERE user_id = ? AND to_time <= ?")
+        crate::db::query("DELETE FROM summaries WHERE user_id = ? AND to_time <= ?")
             .bind(user_id)
             .bind(t_ms)
             .execute(&mut *tx)
@@ -210,7 +231,7 @@ impl SummaryRepository {
 
     pub async fn delete_by_user_after(&self, user_id: &str, t_ms: i64) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        crate::db::query(
             "DELETE FROM summary_items WHERE summary_id IN \
              (SELECT id FROM summaries WHERE user_id = ? AND to_time >= ?)",
         )
@@ -218,7 +239,7 @@ impl SummaryRepository {
         .bind(t_ms)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM summaries WHERE user_id = ? AND to_time >= ?")
+        crate::db::query("DELETE FROM summaries WHERE user_id = ? AND to_time >= ?")
             .bind(user_id)
             .bind(t_ms)
             .execute(&mut *tx)

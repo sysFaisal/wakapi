@@ -39,7 +39,7 @@ pub const DEFAULT_PROJECT_LABEL: &str = "default";
 /// Go `time.Time{}` as Unix milliseconds (year 1).
 pub const ZERO_TIME_MS: i64 = -62_135_596_800_000;
 
-#[derive(Debug, Clone, Default, FromRow)]
+#[derive(Debug, Clone, Default)]
 pub struct User {
     pub id: String,
     pub api_key: Option<String>,
@@ -107,10 +107,55 @@ impl User {
     }
 }
 
+// Manual FromRow: bool/Option<bool> columns decode differently per dialect
+// (Postgres native BOOL vs SQLite/MySQL INTEGER 0/1).
+impl<'r> sqlx::FromRow<'r, sqlx::any::AnyRow> for User {
+    fn from_row(row: &'r sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row;
+        Ok(Self {
+            id: row.try_get("id")?,
+            api_key: row.try_get("api_key")?,
+            email: row.try_get("email")?,
+            password: row.try_get("password")?,
+            location: row.try_get("location")?,
+            start_of_week: row.try_get("start_of_week")?,
+            created_at: row.try_get("created_at")?,
+            last_logged_in_at: row.try_get("last_logged_in_at")?,
+            share_data_max_days: row.try_get("share_data_max_days")?,
+            share_editors: crate::db::row_opt_bool(row, "share_editors")?,
+            share_languages: crate::db::row_opt_bool(row, "share_languages")?,
+            share_projects: crate::db::row_opt_bool(row, "share_projects")?,
+            share_oss: crate::db::row_opt_bool(row, "share_oss")?,
+            share_machines: crate::db::row_opt_bool(row, "share_machines")?,
+            share_labels: crate::db::row_opt_bool(row, "share_labels")?,
+            share_activity_chart: crate::db::row_opt_bool(row, "share_activity_chart")?,
+            is_admin: crate::db::row_opt_bool(row, "is_admin")?,
+            has_data: crate::db::row_bool(row, "has_data")?,
+            wakatime_api_key: row.try_get("wakatime_api_key")?,
+            wakatime_api_url: row.try_get("wakatime_api_url")?,
+            wakatime_access_token: row.try_get("wakatime_access_token")?,
+            wakatime_refresh_token: row.try_get("wakatime_refresh_token")?,
+            reset_token: row.try_get("reset_token")?,
+            unsubscribe_token: row.try_get("unsubscribe_token")?,
+            reports_weekly: crate::db::row_opt_bool(row, "reports_weekly")?,
+            public_leaderboard: crate::db::row_opt_bool(row, "public_leaderboard")?,
+            subscribed_until: row.try_get("subscribed_until")?,
+            subscription_renewal: row.try_get("subscription_renewal")?,
+            stripe_customer_id: row.try_get("stripe_customer_id")?,
+            invited_by: row.try_get("invited_by")?,
+            exclude_unknown_projects: crate::db::row_opt_bool(row, "exclude_unknown_projects")?,
+            heartbeats_timeout_sec: row.try_get("heartbeats_timeout_sec")?,
+            readme_stats_base_url: row.try_get("readme_stats_base_url")?,
+            auth_type: row.try_get("auth_type")?,
+            sub: row.try_get("sub")?,
+            webauthn_id: row.try_get("webauthn_id")?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct Alias {
     pub id: i64,
-    #[sqlx(rename = "type")]
     pub r#type: i64,
     pub user_id: String,
     pub key: String,
@@ -136,9 +181,7 @@ pub struct KeyStringValue {
 pub struct LeaderboardItem {
     pub id: i64,
     pub user_id: String,
-    #[sqlx(rename = "interval")]
     pub interval: String,
-    #[sqlx(rename = "by")]
     pub by: Option<i64>,
     pub total: i64,
     pub key: Option<String>,
@@ -150,9 +193,7 @@ pub struct LeaderboardItem {
 pub struct LeaderboardItemRanked {
     pub id: i64,
     pub user_id: String,
-    #[sqlx(rename = "interval")]
     pub interval: String,
-    #[sqlx(rename = "by")]
     pub by: Option<i64>,
     pub total: i64,
     pub key: Option<String>,
@@ -168,21 +209,31 @@ pub struct ProjectLabel {
     pub label: Option<String>,
 }
 
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone)]
 pub struct ApiKey {
     pub api_key: String,
     pub user_id: String,
-    #[sqlx(rename = "read_only")]
     pub readonly: bool,
     pub label: Option<String>,
 }
 
-#[derive(Debug, Clone, FromRow)]
+impl<'r> sqlx::FromRow<'r, sqlx::any::AnyRow> for ApiKey {
+    fn from_row(row: &'r sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row;
+        Ok(Self {
+            api_key: row.try_get("api_key")?,
+            user_id: row.try_get("user_id")?,
+            readonly: crate::db::row_bool(row, "read_only")?,
+            label: row.try_get("label")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Heartbeat {
     pub id: i64,
     pub user_id: String,
     pub entity: String,
-    #[sqlx(rename = "type")]
     pub r#type: Option<String>,
     pub category: Option<String>,
     pub project: Option<String>,
@@ -200,7 +251,6 @@ pub struct Heartbeat {
     pub origin_id: Option<String>,
     pub created_at: i64,
     pub lines: Option<i64>,
-    #[sqlx(rename = "line_no")]
     pub lineno: Option<i64>,
     pub cursorpos: Option<i64>,
     pub line_deletions: Option<i64>,
@@ -213,6 +263,46 @@ pub struct Heartbeat {
     pub ai_cached_input_tokens: Option<i64>,
     pub ai_prompt_length: Option<i64>,
     pub human_line_changes: Option<i64>,
+}
+
+impl<'r> sqlx::FromRow<'r, sqlx::any::AnyRow> for Heartbeat {
+    fn from_row(row: &'r sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row;
+        Ok(Self {
+            id: row.try_get("id")?,
+            user_id: row.try_get("user_id")?,
+            entity: row.try_get("entity")?,
+            r#type: row.try_get("type")?,
+            category: row.try_get("category")?,
+            project: row.try_get("project")?,
+            branch: row.try_get("branch")?,
+            language: row.try_get("language")?,
+            is_write: crate::db::row_opt_bool(row, "is_write")?,
+            editor: row.try_get("editor")?,
+            ai_model: row.try_get("ai_model")?,
+            operating_system: row.try_get("operating_system")?,
+            machine: row.try_get("machine")?,
+            user_agent: row.try_get("user_agent")?,
+            time: row.try_get("time")?,
+            hash: row.try_get("hash")?,
+            origin: row.try_get("origin")?,
+            origin_id: row.try_get("origin_id")?,
+            created_at: row.try_get("created_at")?,
+            lines: row.try_get("lines")?,
+            lineno: row.try_get("line_no")?,
+            cursorpos: row.try_get("cursorpos")?,
+            line_deletions: row.try_get("line_deletions")?,
+            line_additions: row.try_get("line_additions")?,
+            project_root_count: row.try_get("project_root_count")?,
+            ai_line_changes: row.try_get("ai_line_changes")?,
+            ai_session: row.try_get("ai_session")?,
+            ai_input_tokens: row.try_get("ai_input_tokens")?,
+            ai_output_tokens: row.try_get("ai_output_tokens")?,
+            ai_cached_input_tokens: row.try_get("ai_cached_input_tokens")?,
+            ai_prompt_length: row.try_get("ai_prompt_length")?,
+            human_line_changes: row.try_get("human_line_changes")?,
+        })
+    }
 }
 
 /// Heartbeat as sent by WakaTime clients (all fields optional for per-item validation).
@@ -450,9 +540,7 @@ fn compute_hash(hb: &Heartbeat) -> String {
 pub struct Duration {
     pub id: i64,
     pub user_id: String,
-    #[sqlx(rename = "time")]
     pub time_ms: i64,
-    #[sqlx(rename = "duration")]
     pub duration_ns: i64,
     pub project: String,
     pub language: String,
@@ -466,7 +554,6 @@ pub struct Duration {
     pub extension: String,
     pub num_heartbeats: i64,
     pub group_hash: String,
-    #[sqlx(rename = "timeout")]
     pub timeout_ns: i64,
     #[sqlx(default)]
     pub exclude_entity: bool,
