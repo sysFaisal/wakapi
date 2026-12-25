@@ -123,4 +123,32 @@ impl DurationRepository {
         .await?;
         Ok(())
     }
+
+    /// Returns the earliest duration `time` whose span ends at or after `cutoff_ms`,
+    /// so incremental regeneration can drop and recompute only the affected tail.
+    pub async fn min_time_overlapping(
+        &self,
+        user_id: &str,
+        cutoff_ms: i64,
+    ) -> Result<Option<i64>, AppError> {
+        let t: Option<i64> = crate::db::query_scalar(
+            "SELECT MIN(time) FROM durations \
+             WHERE user_id = ? AND time + (duration / 1000000) >= ?",
+        )
+        .bind(user_id)
+        .bind(cutoff_ms)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(t)
+    }
+
+    /// Deletes all durations for `user_id` starting at or after `from_ms`.
+    pub async fn delete_by_user_from(&self, user_id: &str, from_ms: i64) -> Result<(), AppError> {
+        crate::db::query("DELETE FROM durations WHERE user_id = ? AND time >= ?")
+            .bind(user_id)
+            .bind(from_ms)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }

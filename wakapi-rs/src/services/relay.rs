@@ -298,18 +298,18 @@ pub async fn validate_wakatime_url(base_url: &str, state: &AppState) -> Result<(
 /// following redirects (3xx counts as failure, matching Go issue #986).
 pub async fn validate_wakatime_key(api_key: &str, base_url: &str) -> bool {
     use base64::Engine as _;
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
     let base = if base_url.is_empty() {
         WAKATIME_API_URL
     } else {
         base_url.trim_end_matches('/')
-    };
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return false,
     };
     let auth = format!(
         "Basic {}",

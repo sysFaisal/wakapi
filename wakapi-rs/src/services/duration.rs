@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::errors::AppError;
-use crate::models::{Duration, Filters, User, ZERO_TIME_MS};
+use crate::models::{Duration, Filters, Heartbeat, User, ZERO_TIME_MS};
 use crate::repositories::duration::DurationRepository;
 use crate::repositories::heartbeat::HeartbeatRepository;
 use crate::services::language_mapping::LanguageMappingService;
@@ -338,11 +338,59 @@ impl DurationService {
         Ok(())
     }
 
-    /// Minimal synchronous equivalent of Go's heartbeat-created listener:
-    /// regenerate the full duration history so cache is consistent even for
-    /// delayed/older heartbeats. ponytail: ignores Go's 12h throttle + dirtyFrom.
-    pub async fn on_heartbeats_created(&self, user: &User) -> Result<(), AppError> {
-        self.regenerate(user, true).await
+    /// Incrementally regenerates durations covering `heartbeats`: only drops
+    /// and recomputes durations whose span overlaps `[min_time - timeout, now]`,
+    /// avoiding full-history rewrites on every heartbeat POST.
+    pub async fn on_heartbeats_created(
+        &self,
+        user: &User,
+        heartbeats: &[Heartbeat],
+    ) -> Result<(), AppError> {
+        let Some(min_hb_time) = heartbeats.iter().map(|h| h.time).min() else {
+            return Ok(());
+        };
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if !pending.insert(user.id.clone()) {
+                return Ok(());
+            }
+        }
+        let result = self.regenerate_incremental_from(user, min_hb_time).await;
+        self.pending.lock().unwrap().remove(&user.id);
+        result
+    }
+
+    async fn regenerate_incremental_from(
+        &self,
+        user: &User,
+        min_hb_time: i64,
+    ) -> Result<(), AppError> {
+        // When no durations exist yet (fresh/pre-seeded DB), backfill once from
+        // the start of history so earlier heartbeats are never skipped.
+        if self.repo.get_latest_by_user(&user.id).await?.is_none() {
+            return self.regenerate_inner(user, true).await;
+        }
+        let timeout_ms = user.heartbeats_timeout_ms();
+        let cutoff = min_hb_time.saturating_sub(timeout_ms);
+        let overlap_start = self.repo.min_time_overlapping(&user.id, cutoff).await?;
+        let from_ms = overlap_start.map_or(min_hb_time, |t| t.min(min_hb_time));
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        // Include future-skewed heartbeats (Go Timely allows up to +1h).
+        let to_ms = now_ms.max(min_hb_time).saturating_add(3_600_000);
+
+        let durations = self
+            .get(from_ms, to_ms, user, &Filters::default(), None, true)
+            .await?;
+
+        if overlap_start.is_some() {
+            self.repo.delete_by_user_from(&user.id, from_ms).await?;
+        }
+        self.repo.insert_batch(&durations).await?;
+        Ok(())
     }
 
     pub async fn delete_by_user(&self, user_id: &str) -> Result<(), AppError> {

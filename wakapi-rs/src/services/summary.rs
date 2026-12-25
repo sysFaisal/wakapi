@@ -194,28 +194,33 @@ impl SummaryService {
         Ok(summary)
     }
 
-    /// Mirrors Go SummaryService's heartbeat-created listener: if a heartbeat is
-    /// older than the newest one seen (or the first after startup), drop cached
-    /// summaries whose to_time reaches that heartbeat.
+    /// Mirrors Go SummaryService's heartbeat-created listener (batched): checks
+    /// the cached latest heartbeat once per batch and drops summaries whose
+    /// `to_time` reaches the earliest out-of-order heartbeat.
     pub async fn on_heartbeats_created(
         &self,
         user_id: &str,
         heartbeats: &[Heartbeat],
     ) -> Result<(), AppError> {
-        for hb in heartbeats {
-            let previous = self.heartbeat_cache.lock().unwrap().get(user_id).copied();
-            if previous.map_or(true, |t| hb.time < t) {
-                if let Some(latest) = self.repo.get_last_by_single_user(user_id).await? {
-                    if latest > hb.time {
-                        self.repo.delete_by_user_after(user_id, hb.time).await?;
-                    }
+        let (Some(min_time), Some(max_time)) = (
+            heartbeats.iter().map(|h| h.time).min(),
+            heartbeats.iter().map(|h| h.time).max(),
+        ) else {
+            return Ok(());
+        };
+        let previous = self.heartbeat_cache.lock().unwrap().get(user_id).copied();
+        if previous.is_none_or(|t| min_time < t) {
+            if let Some(latest) = self.repo.get_last_by_single_user(user_id).await? {
+                if latest > min_time {
+                    self.repo.delete_by_user_after(user_id, min_time).await?;
                 }
             }
-            self.heartbeat_cache
-                .lock()
-                .unwrap()
-                .insert(user_id.to_string(), hb.time);
         }
+        let next = previous.map_or(max_time, |p| p.max(max_time));
+        self.heartbeat_cache
+            .lock()
+            .unwrap()
+            .insert(user_id.to_string(), next);
         Ok(())
     }
 

@@ -37,6 +37,16 @@ pub fn router() -> Router<AppState> {
         )
 }
 
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 async fn wakatime_oauth_callback(
     State(state): State<AppState>,
     user: WebUser,
@@ -69,7 +79,7 @@ async fn wakatime_oauth_callback(
         state.config.public_url(),
         state.config.base_path()
     );
-    let client = reqwest::Client::new();
+    let client = http_client();
     let token_res = client
         .post("https://wakatime.com/oauth/token")
         .form(&[
@@ -547,6 +557,7 @@ async fn action_add_api_key(state: &AppState, user: &User, form: &Form) -> Actio
     if state.api_keys.create(&key).await.is_err() {
         return ActionResult::err(StatusCode::INTERNAL_SERVER_ERROR, CRITICAL);
     }
+    state.users.flush_key_cache();
     ActionResult::ok(format!("you added new api key: {}", key.api_key))
 }
 
@@ -575,6 +586,7 @@ async fn action_delete_api_key(state: &AppState, user: &User, form: &Form) -> Ac
                     "could not delete API key",
                 );
             }
+            state.users.flush_key_cache();
             return ActionResult::ok("API key deleted successfully");
         }
     }
@@ -1058,7 +1070,7 @@ async fn action_disconnect_wakatime(state: &AppState, user: &User) -> ActionResu
     if !state.config.app.wakatime_client_id.is_empty()
         && !state.config.app.wakatime_client_secret.is_empty()
     {
-        let client = reqwest::Client::new();
+        let client = http_client();
         let res = client
             .post("https://wakatime.com/oauth/revoke")
             .form(&[
@@ -1098,7 +1110,7 @@ async fn action_check_wakatime(state: &AppState, user: &User) -> ActionResult {
             "not connected to WakaTime via OAuth",
         );
     }
-    let client = reqwest::Client::new();
+    let client = http_client();
     let res = match client
         .get(format!(
             "{}/users/current",

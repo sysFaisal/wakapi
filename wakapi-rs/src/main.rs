@@ -47,22 +47,38 @@ async fn main() {
     wakapi_rs::db::set_dialect(dialect);
     sqlx::any::install_default_drivers();
 
-    let pool: sqlx::AnyPool = sqlx::any::AnyPoolOptions::new()
-        .max_connections(config.db.max_conn)
+    let mut pool_opts = sqlx::any::AnyPoolOptions::new().max_connections(config.db.max_conn);
+    // SQLite: apply performance and concurrency PRAGMAs on *every* connection
+    // in the pool (busy_timeout, synchronous, temp_store, cache_size, mmap_size
+    // are per-connection settings).
+    if dialect == wakapi_rs::db::Dialect::Sqlite {
+        pool_opts = pool_opts.after_connect(|conn, _meta| {
+            Box::pin(async move {
+                use sqlx::Executor;
+                conn.execute(
+                    "PRAGMA busy_timeout=15000;\
+                     PRAGMA synchronous=NORMAL;\
+                     PRAGMA temp_store=MEMORY;\
+                     PRAGMA cache_size=-64000;\
+                     PRAGMA mmap_size=268435456;",
+                )
+                .await?;
+                Ok(())
+            })
+        });
+    }
+
+    let pool: sqlx::AnyPool = pool_opts
         .connect(&wakapi_rs::db::connect_url(&config))
         .await
         .expect("failed to connect to database");
 
-    // SQLite: enable WAL + busy timeout once the pool is up.
+    // journal_mode=WAL is database-level (persisted in the DB header).
     if dialect == wakapi_rs::db::Dialect::Sqlite {
         wakapi_rs::db::query("PRAGMA journal_mode=WAL")
             .execute(&pool)
             .await
             .expect("failed to set WAL mode");
-        wakapi_rs::db::query("PRAGMA busy_timeout=15000")
-            .execute(&pool)
-            .await
-            .expect("failed to set busy timeout");
     }
 
     match dialect {

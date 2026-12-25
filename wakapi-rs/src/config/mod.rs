@@ -93,6 +93,9 @@ pub struct AppConfig {
     pub wakatime_client_secret: String,
     /// Go `app.support_contact` (optional).
     pub support_contact: String,
+    /// Precomputed `heartbeat_max_age` in milliseconds (set by `Config::load`).
+    #[serde(skip)]
+    pub heartbeat_max_age_ms: i64,
 }
 
 impl AppConfig {
@@ -371,6 +374,7 @@ impl Default for AppConfig {
             wakatime_client_id: String::new(),
             wakatime_client_secret: String::new(),
             support_contact: String::new(),
+            heartbeat_max_age_ms: 168 * 3_600_000,
         }
     }
 }
@@ -393,8 +397,9 @@ impl Config {
                 cfg.db.dialect
             ));
         }
-        crate::utils::parse_go_duration_ms(&cfg.app.heartbeat_max_age)
-            .map_err(|e| format!("invalid app.heartbeat_max_age: {}", e))?;
+        cfg.app.heartbeat_max_age_ms =
+            crate::utils::parse_go_duration_ms(&cfg.app.heartbeat_max_age)
+                .map_err(|e| format!("invalid app.heartbeat_max_age: {}", e))?;
         cfg.instance_id = crate::utils::uuid_v4();
         cfg.parse_trusted_proxy_ips();
         if cfg.security.trusted_header_auth

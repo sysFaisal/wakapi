@@ -1,15 +1,16 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::errors::AppError;
 use crate::models::LanguageMapping;
 use crate::repositories::language_mapping::LanguageMappingRepository;
+use crate::utils::cache::TtlCache;
 
-/// ponytail: no TTL cache yet (Go caches per user for 24h). Add when mapping
-/// tables grow or summary throughput matters.
 #[derive(Clone)]
 pub struct LanguageMappingService {
     repo: LanguageMappingRepository,
     custom_languages: HashMap<String, String>,
+    resolved_cache: TtlCache<String, HashMap<String, String>>,
 }
 
 impl LanguageMappingService {
@@ -17,6 +18,7 @@ impl LanguageMappingService {
         Self {
             repo,
             custom_languages,
+            resolved_cache: TtlCache::new(Duration::from_secs(10 * 60)),
         }
     }
 
@@ -27,7 +29,9 @@ impl LanguageMappingService {
 
     /// Go `LanguageMappingService.Create` (no IsValid check there).
     pub async fn create(&self, mapping: &LanguageMapping) -> Result<(), AppError> {
-        self.repo.insert(mapping).await
+        self.repo.insert(mapping).await?;
+        self.resolved_cache.remove(&mapping.user_id);
+        Ok(())
     }
 
     /// Go `LanguageMappingService.Delete`.
@@ -35,7 +39,9 @@ impl LanguageMappingService {
         if mapping.user_id.is_empty() {
             return Err(AppError::BadRequest("no user id specified".to_string()));
         }
-        self.repo.delete(mapping.id).await
+        self.repo.delete(mapping.id).await?;
+        self.resolved_cache.remove(&mapping.user_id);
+        Ok(())
     }
 
     pub async fn get_by_user(&self, user_id: &str) -> Result<Vec<LanguageMapping>, AppError> {
@@ -48,6 +54,10 @@ impl LanguageMappingService {
         &self,
         user_id: &str,
     ) -> Result<HashMap<String, String>, AppError> {
+        let key = user_id.to_string();
+        if let Some(cached) = self.resolved_cache.get(&key) {
+            return Ok(cached);
+        }
         let mut mappings = self.custom_languages.clone();
         for m in self.repo.get_by_user(user_id).await? {
             mappings.insert(
@@ -55,6 +65,7 @@ impl LanguageMappingService {
                 m.language.unwrap_or_default(),
             );
         }
+        self.resolved_cache.insert(key, mappings.clone());
         Ok(mappings)
     }
 }

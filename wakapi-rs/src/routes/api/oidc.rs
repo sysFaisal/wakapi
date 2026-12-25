@@ -71,12 +71,18 @@ fn find_provider<'a>(state: &'a AppState, name: &str) -> Option<&'a OidcProvider
         .find(|p| p.name.eq_ignore_ascii_case(name))
 }
 
-fn build_client(insecure: bool) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .danger_accept_invalid_certs(insecure)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+fn build_client(insecure: bool) -> &'static reqwest::Client {
+    use std::sync::OnceLock;
+    static STRICT: OnceLock<reqwest::Client> = OnceLock::new();
+    static INSECURE: OnceLock<reqwest::Client> = OnceLock::new();
+    let slot = if insecure { &INSECURE } else { &STRICT };
+    slot.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .danger_accept_invalid_certs(insecure)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
 }
 
 async fn fetch_discovery(

@@ -1,12 +1,14 @@
+use std::time::Duration;
+
 use crate::errors::AppError;
-use crate::models::{LeaderboardItemRanked, Filters, SUMMARY_LANGUAGE, UNKNOWN_SUMMARY_KEY};
+use crate::models::{Filters, LeaderboardItemRanked, SUMMARY_LANGUAGE, UNKNOWN_SUMMARY_KEY};
 use crate::repositories::leaderboard::{LeaderboardRepository, NewLeaderboardItem};
+use crate::routes::api::summary::resolve_interval_go;
 use crate::services::summary::SummaryService;
 use crate::services::user::UserService;
 use crate::utils::UserTz;
-use crate::routes::api::summary::resolve_interval_go;
+use crate::utils::cache::TtlCache;
 
-/// ponytail: no cache (Go ttlcache 6h); reads hit the DB directly.
 #[derive(Clone)]
 pub struct LeaderboardService {
     repo: LeaderboardRepository,
@@ -14,6 +16,7 @@ pub struct LeaderboardService {
     summaries: SummaryService,
     /// Config `app.leaderboard_scope` (Go LeaderboardService.defaultScope).
     scope: String,
+    agg_cache: TtlCache<String, Vec<LeaderboardItemRanked>>,
 }
 
 impl LeaderboardService {
@@ -28,7 +31,12 @@ impl LeaderboardService {
             users,
             summaries,
             scope,
+            agg_cache: TtlCache::new(Duration::from_secs(6 * 3600)),
         }
+    }
+
+    pub fn flush_cache(&self) {
+        self.agg_cache.clear();
     }
 
     pub async fn count_users(&self, exclude_zero: bool) -> Result<i64, AppError> {
@@ -42,9 +50,16 @@ impl LeaderboardService {
         limit: i64,
         skip: i64,
     ) -> Result<Vec<LeaderboardItemRanked>, AppError> {
-        self.repo
+        let key = format!("{}|{:?}|{limit}|{skip}", intervals.join(","), by);
+        if let Some(cached) = self.agg_cache.get(&key) {
+            return Ok(cached);
+        }
+        let rows = self
+            .repo
             .get_all_aggregated(intervals, by, limit, skip)
-            .await
+            .await?;
+        self.agg_cache.insert(key, rows.clone());
+        Ok(rows)
     }
 
     pub async fn get_by_user_and_interval(
@@ -59,14 +74,14 @@ impl LeaderboardService {
     }
 
     /// Mirrors Go LeaderboardService.Schedule -> generate: regenerates the
-    /// leaderboard for all users opted in (public_leaderboard=1).
-    /// ponytail: totals are recomputed live from durations (Go reads
-    /// persisted summaries via Retrieve); numbers match when the
-    /// summaries table is up to date.
+    /// leaderboard for all users opted in (public_leaderboard=1), reusing a
+    /// single summary computation when the user uses the default 600s timeout.
     pub async fn generate(&self) -> Result<(), AppError> {
         tracing::info!("generating leaderboard, interval {}", self.scope);
         let users = self.users.get_all_by_leaderboard(true).await?;
         let interval = self.scope.clone();
+        const DEFAULT_TIMEOUT_NS: i64 = 600 * 1_000_000_000;
+
         for user in users {
             if let Err(e) = self
                 .repo
@@ -80,110 +95,94 @@ impl LeaderboardService {
                 );
                 continue;
             }
-            match self.generate_by_user(&user, &interval).await {
-                Ok(item) => {
-                    if let Err(e) = self.repo.insert_batch(&[item]).await {
+            let tz = UserTz::from_location(user.location_name());
+            let Some((from, to)) = resolve_interval_go(&interval, &tz, user.start_of_week_day())
+            else {
+                tracing::error!("invalid leaderboard interval {interval}");
+                continue;
+            };
+            let from_ms = from.timestamp_millis();
+            let to_ms = to.timestamp_millis();
+
+            let default_summary = match self
+                .summaries
+                .summarize(
+                    from_ms,
+                    to_ms,
+                    &user,
+                    &Filters::default(),
+                    Some(DEFAULT_TIMEOUT_NS),
+                )
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::error!(
+                        "failed to regenerate general leaderboard for {}: {}",
+                        user.id,
+                        e
+                    );
+                    continue;
+                }
+            };
+
+            let total = default_summary.total_time()
+                - default_summary.total_time_by_key(SUMMARY_LANGUAGE, UNKNOWN_SUMMARY_KEY);
+            let mut batch = vec![NewLeaderboardItem {
+                user_id: user.id.clone(),
+                interval: interval.clone(),
+                by: None,
+                total: total * 1_000_000_000,
+                key: None,
+            }];
+
+            // Reuse default_summary when the user's timeout already equals 600s.
+            let lang_summary = if user.heartbeats_timeout_ns() == DEFAULT_TIMEOUT_NS {
+                Some(default_summary)
+            } else {
+                match self
+                    .summaries
+                    .summarize(from_ms, to_ms, &user, &Filters::default(), None)
+                    .await
+                {
+                    Ok(s) => Some(s),
+                    Err(e) => {
                         tracing::error!(
-                            "failed to persist general leaderboard for {}: {}",
+                            "failed to regenerate aggregated leaderboard for {}: {}",
                             user.id,
                             e
                         );
+                        None
                     }
                 }
-                Err(e) => tracing::error!(
-                    "failed to regenerate general leaderboard for {}: {}",
-                    user.id,
-                    e
-                ),
+            };
+
+            if let Some(summary) = lang_summary {
+                for item in summary.get_by_type(SUMMARY_LANGUAGE) {
+                    if item.key == UNKNOWN_SUMMARY_KEY {
+                        continue;
+                    }
+                    batch.push(NewLeaderboardItem {
+                        user_id: user.id.clone(),
+                        interval: interval.clone(),
+                        by: Some(SUMMARY_LANGUAGE as i64),
+                        total: summary.total_time_by_key(SUMMARY_LANGUAGE, &item.key)
+                            * 1_000_000_000,
+                        key: Some(item.key.clone()),
+                    });
+                }
             }
-            match self.generate_aggregated_by_user(&user, &interval, SUMMARY_LANGUAGE).await {                Ok(items) if !items.is_empty() => {
-                    if let Err(e) = self.repo.insert_batch(&items).await {
-                        tracing::error!(
-                            "failed to persist aggregated leaderboard for {}: {}",
-                            user.id,
-                            e
-                        );
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => tracing::error!(
-                    "failed to regenerate aggregated leaderboard for {}: {}",
+
+            if let Err(e) = self.repo.insert_batch(&batch).await {
+                tracing::error!(
+                    "failed to persist leaderboard items for {}: {}",
                     user.id,
                     e
-                ),
+                );
             }
         }
+        self.flush_cache();
         tracing::info!("finished leaderboard generation");
         Ok(())
-    }
-
-    /// Mirrors Go GenerateByUser: total time minus unknown language time.
-    async fn generate_by_user(
-        &self,
-        user: &crate::models::User,
-        interval: &str,
-    ) -> Result<NewLeaderboardItem, AppError> {
-        let tz = UserTz::from_location(user.location_name());
-        let (from, to) = resolve_interval_go(interval, &tz, user.start_of_week_day())
-            .ok_or_else(|| AppError::BadRequest(format!("invalid interval {interval}")))?;
-        // Go passes DefaultHeartbeatsTimeout (600s) as the custom timeout.
-        let timeout_ns = Some(600i64 * 1_000_000_000);
-        let summary = self
-            .summaries
-            .summarize(
-                from.timestamp_millis(),
-                to.timestamp_millis(),
-                user,
-                &Filters::default(),
-                timeout_ns,
-            )
-            .await?;
-        let total = summary.total_time()
-            - summary.total_time_by_key(SUMMARY_LANGUAGE, UNKNOWN_SUMMARY_KEY);
-        // Go LeaderboardItem.Total is time.Duration: stored as ns.
-        Ok(NewLeaderboardItem {
-            user_id: user.id.clone(),
-            interval: interval.to_string(),
-            by: None,
-            total: total * 1_000_000_000,
-            key: None,
-        })
-    }
-
-    /// Mirrors Go GenerateAggregatedByUser: one row per key, excluding the
-    /// unknown-language bucket.
-    async fn generate_aggregated_by_user(
-        &self,
-        user: &crate::models::User,
-        interval: &str,
-        by: u8,
-    ) -> Result<Vec<NewLeaderboardItem>, AppError> {
-        let tz = UserTz::from_location(user.location_name());
-        let (from, to) = resolve_interval_go(interval, &tz, user.start_of_week_day())
-            .ok_or_else(|| AppError::BadRequest(format!("invalid interval {interval}")))?;
-        let summary = self
-            .summaries
-            .summarize(
-                from.timestamp_millis(),
-                to.timestamp_millis(),
-                user,
-                &Filters::default(),
-                None,
-            )
-            .await?;
-        let mut items = Vec::new();
-        for item in summary.get_by_type(by) {
-            if item.key == UNKNOWN_SUMMARY_KEY {
-                continue;
-            }
-            items.push(NewLeaderboardItem {
-                user_id: user.id.clone(),
-                interval: interval.to_string(),
-                by: Some(by as i64),
-                total: summary.total_time_by_key(by, &item.key) * 1_000_000_000,
-                key: Some(item.key.clone()),
-            });
-        }
-        Ok(items)
     }
 }

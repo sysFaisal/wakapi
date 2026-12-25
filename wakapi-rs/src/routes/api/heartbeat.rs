@@ -10,7 +10,6 @@ use crate::errors::AppError;
 use crate::middlewares::authenticate::AuthUser;
 use crate::models::HeartbeatInput;
 use crate::state::AppState;
-use crate::utils::parse_go_duration_ms;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -28,7 +27,9 @@ pub async fn post(
     let parsed: Value = serde_json::from_slice(&body)
         .map_err(|e| AppError::BadRequest(format!("invalid JSON: {}", e)))?;
 
-    let relay_payload = parsed.clone();
+    // Avoid cloning the entire JSON payload unless the user actually relays to WakaTime.
+    let should_relay = crate::services::relay::wakatime_auth_header(&user).is_some();
+    let relay_payload = should_relay.then(|| parsed.clone());
     let items: Vec<Value> = match parsed {
         Value::Array(items) => items,
         Value::Object(_) => vec![parsed],
@@ -36,10 +37,12 @@ pub async fn post(
     };
 
     // Go `WakatimeRelayMiddleware` runs before the local store handler.
-    state
-        .relay
-        .maybe_relay(&state, &user, &headers, &relay_payload)
-        .await;
+    if let Some(ref payload) = relay_payload {
+        state
+            .relay
+            .maybe_relay(&state, &user, &headers, payload)
+            .await;
+    }
 
     let user_agent_header = headers
         .get(USER_AGENT)
@@ -52,8 +55,7 @@ pub async fn post(
         .unwrap_or("")
         .to_string();
 
-    let max_age_ms =
-        parse_go_duration_ms(&state.config.app.heartbeat_max_age).map_err(AppError::Internal)?;
+    let max_age_ms = state.config.app.heartbeat_max_age_ms;
     let now = now_ms();
 
     let mut responses: Vec<Value> = Vec::with_capacity(items.len());
@@ -105,7 +107,7 @@ pub async fn post(
         {
             tracing::error!("failed to invalidate summaries for {}: {}", user.id, e);
         }
-        if let Err(e) = state.durations.on_heartbeats_created(&user).await {
+        if let Err(e) = state.durations.on_heartbeats_created(&user, &valid).await {
             tracing::error!("failed to regenerate durations for {}: {}", user.id, e);
         }
     }
