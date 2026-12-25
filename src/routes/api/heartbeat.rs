@@ -18,6 +18,13 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn is_unknown_language(lang: Option<&str>) -> bool {
+    match lang.map(str::trim) {
+        None | Some("") => true,
+        Some(s) => s.eq_ignore_ascii_case("unknown"),
+    }
+}
+
 pub async fn post(
     State(state): State<AppState>,
     AuthUser(user): AuthUser<true>,
@@ -56,6 +63,7 @@ pub async fn post(
         .to_string();
 
     let max_age_ms = state.config.app.heartbeat_max_age_ms;
+    let ignore_unknown_languages = state.config.app.ignore_unknown_languages;
     let now = now_ms();
 
     let mut responses: Vec<Value> = Vec::with_capacity(items.len());
@@ -74,6 +82,11 @@ pub async fn post(
             ) {
                 Ok(mut hb) => {
                     hb.sanitize(&state.config.app.canonical_language_names);
+                    if ignore_unknown_languages && is_unknown_language(hb.language.as_deref()) {
+                        // Return 201 so wakatime-cli does not queue/retry it forever.
+                        responses.push(json!([{"data": null, "error": null}, 201]));
+                        continue;
+                    }
                     valid.push(hb);
                     responses.push(json!([{"data": null, "error": null}, 201]));
                 }

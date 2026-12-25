@@ -93,6 +93,9 @@ pub struct AppConfig {
     pub wakatime_client_secret: String,
     /// Go `app.support_contact` (optional).
     pub support_contact: String,
+    /// When true, incoming heartbeats whose language remains empty/"unknown"
+    /// after entity inference are accepted with 201 (no client retry) and dropped.
+    pub ignore_unknown_languages: bool,
     /// Precomputed `heartbeat_max_age` in milliseconds (set by `Config::load`).
     #[serde(skip)]
     pub heartbeat_max_age_ms: i64,
@@ -374,6 +377,7 @@ impl Default for AppConfig {
             wakatime_client_id: String::new(),
             wakatime_client_secret: String::new(),
             support_contact: String::new(),
+            ignore_unknown_languages: false,
             heartbeat_max_age_ms: 168 * 3_600_000,
         }
     }
