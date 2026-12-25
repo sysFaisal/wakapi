@@ -1,23 +1,23 @@
 # wakapi-rs
 
-Port **Rust** dari [Wakapi](https://github.com/muety/wakapi) (fork yang ditulis ulang dari Go ke Rust) menggunakan stack **Axum + SQLx + Tokio**, dilengkapi antarmuka SPA **Vue 3**, kompatibilitas API WakaTime, dukungan multi-database, serta deteksi otomatis editor/bahasa untuk AI coding agent.
+A **Rust** port of [Wakapi](https://github.com/muety/wakapi) (fork rewritten from Go to Rust) built with **Axum + SQLx + Tokio**, paired with a **Vue 3** SPA frontend, WakaTime API compatibility, multi-database support, and automatic editor/language detection for AI coding agents.
 
-> Repositori ini adalah **fork** dan hasil porting dari upstream **Wakapi** (Go). Source asli upstream Go tetap dipertahankan di branch `master`, sedangkan versi Rust ini berada di branch `porting`.
+> This repository is a **fork** and Rust port of upstream **Wakapi** (Go). The original upstream Go source is preserved on the `master` branch, while the Rust port lives on the `porting` branch.
 
-## Fitur Utama
+## Key Features
 
-- **Kompatibel WakaTime API:** ingestion heartbeat (`single`/`bulk`), summary, stats, statusbar, all-time, projects, user agents, leaderboard, badges SVG, shields.io JSON, activity chart SVG, dan Prometheus metrics.
-- **Deteksi editor & bahasa otomatis:** mendukung editor standar maupun AI coding agent (`opencode`, `opencode-cli`, `antigravity-cli`, `claude-code`, `codex-cli`, `cursor`, dll.) beserta inferensi bahasa otomatis dari 70+ ekstensi & nama file standar (tetap memprioritaskan `language_mappings` dan `custom_languages` pengguna).
-- **Persistensi & performa tinggi:** tabel `durations`, `summaries`, dan `summary_items` persisten, pembaruan `durations` inkremental, hash SHA-256 deterministik, PRAGMA SQLite per-koneksi (WAL, `synchronous=NORMAL`, cache & mmap), serta TTL cache untuk user, alias, language mapping, badge, activity chart, dan leaderboard.
-- **Autentikasi lengkap:** API key (full/readonly), session cookie kompatibel `gorilla/securecookie`, Argon2id + fallback bcrypt, captcha, rate limiting berbasis trusted reverse proxy, trusted header auth, **OIDC SSO**, dan **WebAuthn / Passkeys (ES256)**.
-- **Multi-database:** SQLite (default), PostgreSQL, dan MySQL melalui SQLx `AnyPool`.
-- **Integrasi & otomatisasi:** relay & import WakaTime (data dump resmi dan importer legacy), scheduler cron internal (agregasi harian, leaderboard, retensi data, vacuum, laporan email mingguan), dan pengiriman email SMTP async (plain, STARTTLS, implicit TLS 465, reset password, notifikasi import, unsubscribe).
-- **Frontend SPA Vue 3:** diserve langsung dari folder `frontend/dist` sehingga antarmuka bisa di-rebuild tanpa mengompilasi ulang binary Rust.
-- **Fleksibilitas deployment:** dukungan bind dual-stack IPv4/IPv6, Unix socket, dan TLS langsung via `rustls`.
+- **WakaTime-compatible API:** heartbeat ingestion (`single`/`bulk`), summaries, stats, status bar, all-time totals, projects, user agents, leaderboards, SVG badges, shields.io JSON, activity chart SVG, and Prometheus metrics.
+- **Automatic editor & language detection:** recognizes standard editors and AI coding agents (`opencode`, `opencode-cli`, `antigravity-cli`, `claude-code`, `codex-cli`, `cursor`, etc.) with automatic language inference from 70+ standard file extensions and special filenames (user `language_mappings` and `custom_languages` always take precedence).
+- **Persistence & performance:** persistent `durations`, `summaries`, and `summary_items` tables, incremental `durations` updates, deterministic SHA-256 hashing, per-connection SQLite PRAGMAs (WAL, `synchronous=NORMAL`, cache & mmap), and TTL caches for users, aliases, language mappings, badges, activity charts, and leaderboards.
+- **Full authentication stack:** API keys (full/readonly), session cookies compatible with `gorilla/securecookie`, Argon2id with bcrypt fallback, captcha, trusted-proxy-aware rate limiting, trusted header auth, **OIDC SSO**, and **WebAuthn / Passkeys (ES256)**.
+- **Multi-database support:** SQLite (default), PostgreSQL, and MySQL via SQLx `AnyPool`.
+- **Integrations & automation:** WakaTime relay and import (official data dumps and legacy importer), built-in cron scheduler (daily aggregation, leaderboard generation, data retention cleanup, vacuum, weekly email reports), and async SMTP mail delivery (plain, STARTTLS, implicit TLS on port 465, password reset, import notifications, unsubscribe).
+- **Vue 3 SPA frontend:** served directly from `frontend/dist` so the UI can be rebuilt without recompiling the Rust binary.
+- **Flexible deployment:** dual-stack IPv4/IPv6 binding, Unix domain sockets, and built-in TLS via `rustls`.
 
-## Menjalankan
+## Running
 
-### 1. Build Backend (Rust)
+### 1. Build the Backend (Rust)
 
 ```bash
 cp config.example.yml config.yml
@@ -25,18 +25,18 @@ cargo build --release
 ./target/release/wakapi-rs --config config.yml
 ```
 
-Untuk pengembangan:
+For local development:
 
 ```bash
 cargo run -- --config config.yml
 cargo run -- --version
 ```
 
-Default server berjalan di `http://127.0.0.1:3000`.
+By default, the server listens on `http://127.0.0.1:3000`.
 
-### 2. Build Frontend (Opsional)
+### 2. Build the Frontend (Optional)
 
-Frontend disajikan dari `server.frontend_dir` (default `frontend/dist`):
+The frontend is served from `server.frontend_dir` (default: `frontend/dist`):
 
 ```bash
 cd frontend
@@ -44,17 +44,17 @@ npm install
 npm run build
 ```
 
-## Contoh Konfigurasi (`config.yml`)
+## Configuration Example (`config.yml`)
 
 ```yaml
 quick_start: false
 
 server:
-  listen_ipv4: 127.0.0.1   # isi "-" untuk menonaktifkan
-  listen_ipv6: '-'         # contoh: "::1"
-  listen_socket: ''        # contoh: "/tmp/wakapi.sock"
+  listen_ipv4: 127.0.0.1   # set to "-" to disable
+  listen_ipv6: '-'         # example: "::1"
+  listen_socket: ''        # example: "/tmp/wakapi.sock"
   listen_socket_mode: 0666
-  tls_cert_path: ''        # isi cert & key PEM untuk mengaktifkan HTTPS
+  tls_cert_path: ''        # set PEM cert & key paths to enable HTTPS
   tls_key_path: ''
   port: 3000
   base_path: /
@@ -63,7 +63,7 @@ server:
 
 db:
   dialect: sqlite3         # sqlite3 | postgres | mysql
-  name: wakapi_db.db       # path file untuk sqlite3, atau DSN penuh untuk postgres/mysql
+  name: wakapi_db.db       # file path for sqlite3, or full DSN for postgres/mysql
   max_conn: 10
 
 app:
@@ -92,8 +92,8 @@ security:
   signup_captcha: false
   invite_codes: true
   password_salt: ''
-  cookie_key: ''           # base64, direkomendasikan >= 32 byte
-  insecure_cookies: true   # set false saat berjalan di balik HTTPS
+  cookie_key: ''           # base64, recommended >= 32 bytes
+  insecure_cookies: true   # set to false when running over HTTPS
   cookie_max_age: 172800
   disable_local_auth: false
   disable_webauthn: true
@@ -120,7 +120,7 @@ mail:
     tls: true
 ```
 
-Contoh koneksi multi-database:
+Multi-database DSN examples:
 
 ```yaml
 # PostgreSQL
@@ -134,41 +134,41 @@ db:
   name: mysql://wakapi:wakapi@127.0.0.1:3306/wakapi
 ```
 
-## Ringkasan Endpoint API
+## API Overview
 
-### Inti & WakaTime Compat
-- `GET /api/health` — status aplikasi & database (JSON atau plain text).
-- `POST /api/heartbeat`, `/api/heartbeats`, `/api/users/{user}/heartbeats(.bulk)`, `/api/v1/users/{user}/heartbeats(.bulk)`, `/api/compat/wakatime/v1/users/{user}/heartbeats(.bulk)` — kirim heartbeat (single object atau array).
-- `GET /api/summary` — ringkasan aktivitas (`interval`, `from`, `to`, filter `project`, `language`, `editor`, `operating_system`, `machine`, `label`, `recompute`).
-- `GET /api/compat/wakatime/v1/users/{user}` — info pengguna.
-- `GET /api/compat/wakatime/v1/users/{user}/summaries` — summaries kompatibel WakaTime.
-- `GET /api/compat/wakatime/v1/users/{user}/stats/{range}` — statistik per rentang.
-- `GET /api/compat/wakatime/v1/users/{user}/statusbar/{range}` — data status bar editor.
-- `GET /api/compat/wakatime/v1/users/{user}/all_time_since_today` — total waktu keseluruhan.
-- `GET /api/compat/wakatime/v1/users/{user}/projects[/{id}]` — daftar & detail project.
-- `GET /api/compat/wakatime/v1/users/{user}/heartbeats?date=YYYY-MM-DD` — daftar heartbeat harian.
-- `GET /api/compat/wakatime/v1/users/{user}/user_agents` — daftar user agent.
-- `GET /api/compat/wakatime/v1/leaders` — leaderboard publik.
+### Core & WakaTime Compatibility
+- `GET /api/health` — application and database status (JSON or plain text).
+- `POST /api/heartbeat`, `/api/heartbeats`, `/api/users/{user}/heartbeats(.bulk)`, `/api/v1/users/{user}/heartbeats(.bulk)`, `/api/compat/wakatime/v1/users/{user}/heartbeats(.bulk)` — ingest heartbeats (single object or array).
+- `GET /api/summary` — activity summary (`interval`, `from`, `to`, filters: `project`, `language`, `editor`, `operating_system`, `machine`, `label`, `recompute`).
+- `GET /api/compat/wakatime/v1/users/{user}` — user profile.
+- `GET /api/compat/wakatime/v1/users/{user}/summaries` — WakaTime-compatible summaries.
+- `GET /api/compat/wakatime/v1/users/{user}/stats/{range}` — statistics for a range.
+- `GET /api/compat/wakatime/v1/users/{user}/statusbar/{range}` — editor status bar data.
+- `GET /api/compat/wakatime/v1/users/{user}/all_time_since_today` — all-time coding total.
+- `GET /api/compat/wakatime/v1/users/{user}/projects[/{id}]` — project list and details.
+- `GET /api/compat/wakatime/v1/users/{user}/heartbeats?date=YYYY-MM-DD` — daily heartbeats.
+- `GET /api/compat/wakatime/v1/users/{user}/user_agents` — user agent list.
+- `GET /api/compat/wakatime/v1/leaders` — public leaderboard.
 
-### Visualisasi & Monitoring
-- `GET /api/badge/{user}/{*rest}` — badge SVG durasi (cache 1 jam).
-- `GET /api/compat/shields/v1/{user}/{*rest}` — JSON untuk shields.io.
-- `GET /api/activity/chart/{user}.svg` — grafik kontribusi 12 bulan (cache 6 jam).
-- `GET /api/avatar/{*rest}` — avatar identicon SVG.
-- `GET /api/metrics` — metrik Prometheus (aktif jika `security.expose_metrics: true`).
-- `POST /api/plugins/errors` — log diagnostik plugin.
+### Badges, Charts & Monitoring
+- `GET /api/badge/{user}/{*rest}` — SVG duration badge (1h cache).
+- `GET /api/compat/shields/v1/{user}/{*rest}` — shields.io JSON endpoint.
+- `GET /api/activity/chart/{user}.svg` — 12-month contribution heatmap SVG (6h cache).
+- `GET /api/avatar/{*rest}` — identicon SVG avatar.
+- `GET /api/metrics` — Prometheus metrics (requires `security.expose_metrics: true`).
+- `POST /api/plugins/errors` — plugin diagnostics ingestion.
 
 ### Auth, Settings, OIDC & WebAuthn
 - `POST /api/auth/login`, `/api/auth/signup`, `/api/auth/logout`, `GET /api/auth/me`, `GET /api/auth/captcha`
 - `POST /api/auth/reset-password`, `POST /api/auth/set-password`, `GET /unsubscribe?token=...`
-- `GET /api/settings`, `POST /api/settings/action` — baca & ubah profil, password, API keys, aliases, labels, language mappings, sharing, leaderboard, timeout, WakaTime relay/import, invite code, regenerasi/hapus data, ganti username, hapus akun.
+- `GET /api/settings`, `POST /api/settings/action` — read and update profile, password, API keys, aliases, labels, language mappings, sharing, leaderboard, heartbeat timeout, WakaTime relay/import, invite codes, summary regeneration, data clearing, username change, and account deletion.
 - `GET /api/auth/oidc/providers`, `GET /oidc/{provider}/login`, `GET /oidc/{provider}/callback`
 - `GET/DELETE /api/webauthn/credentials[/{name}]`, `POST /api/webauthn/register/{begin,finish}`, `POST /api/webauthn/login/{begin,finish}`
-- Route form HTML kompatibel Wakapi: `/login`, `/signup`, `/logout`, `/setup`, `/settings`, `/settings/oauth/wakatime/callback`, `/captcha/{id}.png`.
+- Wakapi-compatible HTML form routes: `/login`, `/signup`, `/logout`, `/setup`, `/settings`, `/settings/oauth/wakatime/callback`, `/captcha/{id}.png`.
 
-## Contoh Integrasi AI Coding Agent (OpenCode / Antigravity)
+## AI Coding Agent Integration (OpenCode / Antigravity)
 
-Kirim heartbeat dengan header `User-Agent` berformat WakaTime atau langsung nama tool (`opencode/1.2.3 (linux-x86_64)` atau `antigravity-cli/0.5.0 (linux-x86_64)`). Jika field `language` kosong, bahasa otomatis dideteksi dari ekstensi file di `entity`:
+Send heartbeats with either a WakaTime-formatted `User-Agent` or a direct AI harness identifier (such as `opencode/1.2.3 (linux-x86_64)` or `antigravity-cli/0.5.0 (linux-x86_64)`). If `language` is omitted, it is automatically inferred from the file extension in `entity`:
 
 ```bash
 curl -X POST http://127.0.0.1:3000/api/heartbeat \
@@ -178,29 +178,29 @@ curl -X POST http://127.0.0.1:3000/api/heartbeat \
   -d "{\"entity\":\"/path/to/main.rs\",\"type\":\"file\",\"project\":\"my-app\",\"category\":\"coding\",\"time\":$(date +%s)}"
 ```
 
-## Pengujian
+## Testing
 
 ```bash
 # Unit tests
 cargo test
 
-# Smoke test end-to-end (SQLite sementara + curl)
+# End-to-end smoke test (temporary SQLite DB + curl)
 ./scripts/smoke.sh
 
-# Parity test Rust vs Go upstream (mengekstrak branch master; butuh Go toolchain)
+# Parity test against upstream Go Wakapi (extracts the master branch; requires Go toolchain)
 python3 scripts/parity.py
 ```
 
-Override sumber Go untuk parity test jika diperlukan:
+Override the Go source used for parity tests if needed:
 
 ```bash
 WAKAPI_GO_BRANCH=master python3 scripts/parity.py
-# atau
+# or
 WAKAPI_GO_DIR=/path/to/wakapi-go python3 scripts/parity.py
 ```
 
-## Atribusi & Lisensi
+## Attribution & License
 
-Project ini merupakan **fork dan hasil porting** dari [Wakapi](https://github.com/muety/wakapi) karya Ferdinand Mütsch dan kontributornya.
+This project is a **fork and Rust port** of [Wakapi](https://github.com/muety/wakapi) by Ferdinand Mütsch and contributors.
 
-Dirilis di bawah lisensi **MIT** — lihat file [LICENSE](LICENSE).
+Released under the **MIT** License — see [LICENSE](LICENSE).
