@@ -6,7 +6,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api.js'
 import { auth } from '../store/auth.js'
-import { PROJECTS } from '../lib/sample.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -36,7 +35,7 @@ const secondaryKeys = ref([])
 const aliases = ref([])
 const projectLabels = ref([])
 const mappings = ref([])
-const projects = ref([...PROJECTS])
+const projects = ref([])
 const firstDataMs = ref(null)
 const inviteLink = ref('')
 const passkeys = ref([])

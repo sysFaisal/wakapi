@@ -1,6 +1,4 @@
-/* Chart and format helpers — ported verbatim from wakapife/dashboard/app.js
-   so the generated SVG/HTML is identical. The data source (backend API or
-   the demo SAMPLE_DATA) is passed in by the views. */
+/* Chart and format helpers for live backend data. */
 
 export const $=s=>document.querySelector(s);
 export function fmtMin(min){const h=Math.floor(min/60),m=Math.round(min%60);return h>0?`${h.toLocaleString("en-US")}h ${m}m`:`${m}m`;}
@@ -12,8 +10,7 @@ export function fmtDT(iso){
   return `${days[d.getUTCDay()]}, ${String(d.getUTCDate()).padStart(2,"0")} ${mos[d.getUTCMonth()]} ${d.getUTCFullYear()} ${String(d.getUTCHours()).padStart(2,"0")}:${String(d.getUTCMinutes()).padStart(2,"0")}`;
 }
 
-/* Interval math. `todayISO` is the live date in live mode, or the sample
-   ANCHOR in demo mode. Returns ISO date strings. */
+/* Interval math. Returns ISO date strings relative to `todayISO`. */
 export function periodRange(days, todayISO){
   const [y,m,d]=todayISO.split("-").map(Number); const end=Date.UTC(y,m-1,d);
   const start=end-(days-1)*86400000;
@@ -67,6 +64,7 @@ const ED_GREYS=["#FFFFFF","#9A9A9A","#5A5A5A","#2E2E2E"];
 
 /* Projects card: full-width treemap. rows: [[name, minutes], ...] */
 export function projectsMapSvg(rows,total){
+  if(!rows||!rows.length)return `<div class="flex h-[176px] items-center justify-center rounded-[10px] border border-dashed border-[#2E2E2E] text-xs text-[#9A9A9A]">No project activity in this period.</div>`;
   const W=460,H=176,gap=6;
   const heroW=rows.length?Math.round(W*(rows[0][1]/(rows.reduce((a,r)=>a+r[1],0)||1))*0.95):W;
   const rect=(x,y,w,h,i,fill)=>{
@@ -114,8 +112,9 @@ export const langGreys=()=>LANG_GREYS;
 
 /* Editors/OS treemap */
 export function treemapSvg(rows,total,W,H,gap){
+  if(!rows||!rows.length)return `<div class="flex h-[118px] items-center justify-center rounded-[10px] border border-dashed border-[#2E2E2E] text-xs text-[#9A9A9A]">No activity in this period.</div>`;
   const totalM=rows.reduce((a,r)=>a+r[1],0)||1;
-  const heroW=Math.max(56,Math.round(W*(rows[0][1]/totalM)*0.9));
+  const heroW=rows.length===1?W:Math.max(56,Math.round(W*(rows[0][1]/totalM)*0.9));
   const pct=i=>fmtPct(total?rows[i][1]/total*100:0);
   const hero=`<g><rect x="0" y="0" width="${heroW}" height="${H}" rx="10" fill="${LANG_GREYS[0]||ED_GREYS[0]}"/>
     <text x="12" y="24" font-size="13" font-weight="600" fill="#0A0A0A" font-family="Inter">${esc(rows[0][0])}</text>
@@ -123,6 +122,7 @@ export function treemapSvg(rows,total,W,H,gap){
     <text x="12" y="${H-12}" font-size="20" font-weight="600" fill="#0A0A0A" font-family="Inter Tight">${pct(0)}</text>
     <rect class="hot" x="0" y="0" width="${heroW}" height="${H}" fill="transparent" tabindex="0" data-tip="${esc(rows[0][0]+": "+fmtMin(rows[0][1])+", "+pct(0))}" aria-label="${esc(rows[0][0])}: ${fmtMin(rows[0][1])}" role="button"/></g>`;
   const rest=rows.slice(1);
+  if(!rest.length)return `<svg class="block h-auto w-full" viewBox="0 0 ${W} ${H}" role="presentation" aria-hidden="true">${hero}</svg>`;
   const restW=W-heroW-gap, restTotal=rest.reduce((a,r)=>a+r[1],0)||1;
   const rowH=H/rest.length, x0=heroW+gap;
   const tiles=rest.map(([n,m],i)=>{
@@ -137,17 +137,20 @@ export function treemapSvg(rows,total,W,H,gap){
 
 /* Labels treemap: rows are [name, minutes, eventCount] */
 export function labelsMapSvg(rows,total){
+  if(!rows||!rows.length)return `<div class="flex h-[118px] items-center justify-center rounded-[10px] border border-dashed border-[#2E2E2E] text-xs text-[#9A9A9A]">No labels in this period.</div>`;
   const ED=["#FFFFFF","#9A9A9A","#5A5A5A","#2E2E2E"];
   const W=300,H=118;
   const totalM=rows.reduce((a,r)=>a+r[1],0)||1;
-  const heroW=Math.round(W*(rows[0][1]/totalM)*0.92);
+  const heroW=rows.length===1?W:Math.round(W*(rows[0][1]/totalM)*0.92);
+  const heroSub=rows[0][2]!=null?`<text x="12" y="40" font-size="9.5" fill="#3A3A3A" font-family="Inter">${rows[0][2]} events</text><text x="12" y="54" font-size="9.5" fill="#3A3A3A" font-family="Inter">${fmtMin(rows[0][1])}</text>`:`<text x="12" y="40" font-size="9.5" fill="#3A3A3A" font-family="Inter">${fmtMin(rows[0][1])}</text>`;
+  const heroTip=rows[0][2]!=null?`${rows[0][0]}: ${fmtMin(rows[0][1])}, ${rows[0][2]} events`:`${rows[0][0]}: ${fmtMin(rows[0][1])}, ${fmtPct(total?rows[0][1]/total*100:0)}`;
   const hero=`<g><rect x="0" y="0" width="${heroW}" height="${H}" rx="10" fill="${ED[0]}"/>
     <text x="12" y="24" font-size="13" font-weight="600" fill="#0A0A0A" font-family="Inter">${esc(rows[0][0])}</text>
-    <text x="12" y="40" font-size="9.5" fill="#3A3A3A" font-family="Inter">${rows[0][2]} events</text>
-    <text x="12" y="54" font-size="9.5" fill="#3A3A3A" font-family="Inter">${fmtMin(rows[0][1])}</text>
+    ${heroSub}
     <text x="12" y="${H-12}" font-size="20" font-weight="600" fill="#0A0A0A" font-family="Inter Tight">${fmtPct(total?rows[0][1]/total*100:0)}</text>
-    <rect class="hot" x="0" y="0" width="${heroW}" height="${H}" fill="transparent" tabindex="0" data-tip="${esc(rows[0][0]+": "+fmtMin(rows[0][1])+", "+rows[0][2]+" events")}" aria-label="${esc(rows[0][0])}: ${fmtMin(rows[0][1])}" role="button"/></g>`;
+    <rect class="hot" x="0" y="0" width="${heroW}" height="${H}" fill="transparent" tabindex="0" data-tip="${esc(heroTip)}" aria-label="${esc(rows[0][0])}: ${fmtMin(rows[0][1])}" role="button"/></g>`;
   const rest=rows.slice(1);
+  if(!rest.length)return `<svg class="block h-auto w-full" viewBox="0 0 ${W} ${H}" role="presentation" aria-hidden="true">${hero}</svg>`;
   const restW=W-heroW-8;
   const rowH=H/rest.length;
   let x=heroW+8; const tiles=rest.map(([n,m,c],i)=>{
