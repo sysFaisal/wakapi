@@ -570,13 +570,19 @@ impl Config {
         self.server.public_url.trim_end_matches('/').to_string()
     }
 
-    pub fn listen_ipv4(&self) -> String {
+    /// Returns the configured IPv4 bind address, or `None` when explicitly disabled with `-`.
+    pub fn listen_ipv4_opt(&self) -> Option<String> {
         self.server
             .listen_ipv4
             .as_deref()
+            .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "-")
-            .unwrap_or("127.0.0.1")
-            .to_string()
+            .map(|s| s.to_string())
+    }
+
+    pub fn listen_ipv4(&self) -> String {
+        self.listen_ipv4_opt()
+            .unwrap_or_else(|| "127.0.0.1".to_string())
     }
 }
 

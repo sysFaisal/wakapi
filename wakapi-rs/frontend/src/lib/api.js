@@ -30,6 +30,17 @@ export const api = {
   settingsAction: (payload) =>
     req('/api/settings/action', { method: 'POST', body: JSON.stringify(payload) }),
   oidcProviders: () => req('/api/auth/oidc/providers'),
+  webauthnCredentials: () => req('/api/webauthn/credentials'),
+  webauthnDelete: (name) =>
+    req('/api/webauthn/credentials/' + encodeURIComponent(name), { method: 'DELETE' }),
+  webauthnRegisterBegin: (name) =>
+    req('/api/webauthn/register/begin', { method: 'POST', body: JSON.stringify({ name }) }),
+  webauthnRegisterFinish: (payload) =>
+    req('/api/webauthn/register/finish', { method: 'POST', body: JSON.stringify(payload) }),
+  webauthnLoginBegin: (username) =>
+    req('/api/webauthn/login/begin', { method: 'POST', body: JSON.stringify({ username }) }),
+  webauthnLoginFinish: (payload) =>
+    req('/api/webauthn/login/finish', { method: 'POST', body: JSON.stringify(payload) }),
   summary: (params) => req('/api/summary?' + new URLSearchParams(params)),
   projects: (q = '') => req('/api/compat/wakatime/v1/users/current/projects' + (q ? `?q=${encodeURIComponent(q)}` : '')),
   leaders: (params = {}) => req('/api/compat/wakatime/v1/leaders?' + new URLSearchParams(params)),

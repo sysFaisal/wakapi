@@ -893,15 +893,31 @@ async fn action_update_readme_stats_base_url(
     ActionResult::ok("settings updated")
 }
 
+fn parse_checkbox_bool(form: &Form, name: &str) -> Option<bool> {
+    let raw = form.value(name);
+    if raw.is_empty() {
+        return Some(false);
+    }
+    if raw.eq_ignore_ascii_case("on") {
+        return Some(true);
+    }
+    parse_bool_go(&raw)
+}
+
 async fn action_update_sharing(state: &AppState, user: &User, form: &Form) -> ActionResult {
-    let share_projects = parse_bool_go(&form.value("share_projects"));
-    let share_languages = parse_bool_go(&form.value("share_languages"));
-    let share_editors = parse_bool_go(&form.value("share_editors"));
-    let share_oss = parse_bool_go(&form.value("share_oss"));
-    let share_machines = parse_bool_go(&form.value("share_machines"));
-    let share_labels = parse_bool_go(&form.value("share_labels"));
-    let share_activity_chart = parse_bool_go(&form.value("share_activity_chart"));
-    let max_days = parse_int_go(&form.value("max_days"));
+    let share_projects = parse_checkbox_bool(form, "share_projects");
+    let share_languages = parse_checkbox_bool(form, "share_languages");
+    let share_editors = parse_checkbox_bool(form, "share_editors");
+    let share_oss = parse_checkbox_bool(form, "share_oss");
+    let share_machines = parse_checkbox_bool(form, "share_machines");
+    let share_labels = parse_checkbox_bool(form, "share_labels");
+    let share_activity_chart = parse_checkbox_bool(form, "share_activity_chart");
+    let max_days_raw = form.value("max_days");
+    let max_days = if max_days_raw.is_empty() {
+        Some(0)
+    } else {
+        parse_int_go(&max_days_raw).filter(|d| *d >= 0)
+    };
 
     let (
         Some(share_projects),

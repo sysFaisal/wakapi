@@ -39,6 +39,7 @@ const mappings = ref([])
 const projects = ref([...PROJECTS])
 const firstDataMs = ref(null)
 const inviteLink = ref('')
+const passkeys = ref([])
 const wakatimeConnected = ref(false)
 const wakatimeOauth = ref(false)
 const wakatimeHasApiKey = ref(false)
@@ -132,6 +133,10 @@ async function loadSettings() {
     if (!bulk_project.value && projects.value.length) bulk_project.value = projects.value[0]
     firstDataMs.value = r.body.first_data_ms || null
     Object.assign(features, r.body.features || {})
+    if (features.webauthn_enabled) {
+      const wr = await api.webauthnCredentials()
+      if (wr.ok) passkeys.value = wr.body?.credentials || []
+    }
     if (auth.user) {
       auth.user.api_key = u.api_key
       auth.user.email = u.email
@@ -168,6 +173,61 @@ async function submitAction(fields, onSuccess) {
   } catch {
     toast('Network error — could not save settings.')
   }
+}
+
+function b64uToBytes(b64u) {
+  const pad = '='.repeat((4 - (b64u.length % 4)) % 4)
+  const raw = atob(b64u.replace(/-/g, '+').replace(/_/g, '/') + pad)
+  return Uint8Array.from(raw, c => c.charCodeAt(0))
+}
+
+function bytesToB64u(buf) {
+  const bytes = new Uint8Array(buf)
+  let s = ''
+  for (const b of bytes) s += String.fromCharCode(b)
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+async function addPasskey() {
+  const name = authenticator_name.value.trim()
+  if (!name) return toast('Enter an authenticator name first.')
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    return toast('WebAuthn passkeys are not supported in this browser.')
+  }
+  try {
+    const begin = await api.webauthnRegisterBegin(name)
+    if (!begin.ok) return toast(begin.body?.error || 'Could not start passkey registration.')
+    const opts = begin.body
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        ...opts,
+        challenge: b64uToBytes(opts.challenge),
+        user: { ...opts.user, id: b64uToBytes(opts.user.id) },
+        excludeCredentials: (opts.excludeCredentials || []).map(c => ({ ...c, id: b64uToBytes(c.id) })),
+      },
+    })
+    const finish = await api.webauthnRegisterFinish({
+      id: cred.id,
+      rawId: bytesToB64u(cred.rawId),
+      response: {
+        clientDataJSON: bytesToB64u(cred.response.clientDataJSON),
+        attestationObject: bytesToB64u(cred.response.attestationObject),
+      },
+    })
+    toast(finish.body?.message || finish.body?.error || (finish.ok ? 'Passkey added.' : 'Passkey registration failed.'))
+    if (finish.ok) {
+      authenticator_name.value = ''
+      await loadSettings()
+    }
+  } catch (e) {
+    toast('Passkey registration cancelled or failed.')
+  }
+}
+
+async function removePasskey(name) {
+  const r = await api.webauthnDelete(name)
+  toast(r.body?.message || r.body?.error || (r.ok ? 'Passkey removed.' : 'Delete failed.'))
+  if (r.ok) await loadSettings()
 }
 
 function copyText(id) {
@@ -241,9 +301,14 @@ function copyText(id) {
               <h3 class="m-0 font-mono text-[10.5px] font-medium uppercase tracking-[.08em] text-[#9A9A9A]">Security keys (passkeys)</h3>
             </header>
             <div class="px-4 py-4">
-              <div class="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+              <p v-if="!passkeys.length" class="m-0 mb-3 text-[12.5px] text-[#7A7A7A]">No passkeys registered.</p>
+              <div v-for="pk in passkeys" :key="pk.id" class="flex items-center justify-between gap-3 border-b border-[#1F1F1F] py-2 text-[12.5px]">
+                <span><span class="font-semibold text-white">{{ pk.name }}</span> <span class="text-[#9A9A9A]">· added {{ new Date(pk.created_at).toLocaleDateString() }}</span></span>
+                <button type="button" title="Remove" aria-label="Remove" class="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-full border border-[#2E2E2E] bg-[#121212] text-xs text-[#9A9A9A] hover:border-[#B3261E] hover:text-[#F08080]" @click="removePasskey(pk.name)">✕</button>
+              </div>
+              <div class="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
                 <div><label class="mb-1.5 block text-[12.5px] font-semibold text-white">Authenticator Name</label><input v-model="authenticator_name" type="text" id="authenticator_name" placeholder="Authenticator Name" class="h-[36px] w-full rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-3 text-[13px] text-white placeholder:text-[#7A7A7A]"></div>
-                <button type="button" class="h-[36px] shrink-0 cursor-pointer rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-4 text-[13px] font-semibold text-white hover:border-[#444]" @click="toast('Use /api/webauthn/register/begin to register a passkey.')">Add passkey</button>
+                <button type="button" class="h-[36px] shrink-0 cursor-pointer rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-4 text-[13px] font-semibold text-white hover:border-[#444]" @click="addPasskey">Add passkey</button>
               </div>
             </div>
           </section>

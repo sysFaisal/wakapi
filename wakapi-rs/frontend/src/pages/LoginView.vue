@@ -1,8 +1,9 @@
 <script setup>
 /* Login — replica of login.html. Tries the real backend JSON auth first;
    falls back to the demo behaviour (toast + redirect) when unreachable. */
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { api } from '../lib/api.js'
 import { auth } from '../store/auth.js'
 
 const router = useRouter()
@@ -10,6 +11,67 @@ const username = ref('')
 const password = ref('')
 const error = ref('')
 const busy = ref(false)
+const oidcProviders = ref([])
+
+onMounted(async () => {
+  try {
+    const r = await api.oidcProviders()
+    if (r.ok && Array.isArray(r.body?.providers)) oidcProviders.value = r.body.providers
+  } catch { /* ignore */ }
+})
+
+function b64uToBytes(b64u) {
+  const pad = '='.repeat((4 - (b64u.length % 4)) % 4)
+  return Uint8Array.from(atob(b64u.replace(/-/g, '+').replace(/_/g, '/') + pad), c => c.charCodeAt(0))
+}
+function bytesToB64u(buf) {
+  let s = ''
+  for (const b of new Uint8Array(buf)) s += String.fromCharCode(b)
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+async function loginWithPasskey() {
+  const u = username.value.trim()
+  if (!u) return showError('Enter your username first to sign in with a passkey.')
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    return showError('Passkeys are not supported in this browser.')
+  }
+  error.value = ''
+  busy.value = true
+  try {
+    const begin = await api.webauthnLoginBegin(u)
+    if (!begin.ok) { showError(begin.body?.error || 'Could not start passkey login.'); busy.value = false; return }
+    const opts = begin.body
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        ...opts,
+        challenge: b64uToBytes(opts.challenge),
+        allowCredentials: (opts.allowCredentials || []).map(c => ({ ...c, id: b64uToBytes(c.id) })),
+      },
+    })
+    const finish = await api.webauthnLoginFinish({
+      username: u,
+      id: assertion.id,
+      rawId: bytesToB64u(assertion.rawId),
+      response: {
+        clientDataJSON: bytesToB64u(assertion.response.clientDataJSON),
+        authenticatorData: bytesToB64u(assertion.response.authenticatorData),
+        signature: bytesToB64u(assertion.response.signature),
+      },
+    })
+    if (finish.ok) {
+      auth.user = finish.body?.user || auth.user
+      window.__devscope.toast(`Logged in as ${u} via passkey.`)
+      router.push('/')
+    } else {
+      showError(finish.body?.error || 'Passkey verification failed.')
+    }
+  } catch {
+    showError('Passkey login cancelled or failed.')
+  } finally {
+    busy.value = false
+  }
+}
 
 function showError(msg) { error.value = msg }
 
@@ -62,11 +124,18 @@ function imprint() { window.__devscope.toast('Imprint page is not part of this d
           <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
             <router-link to="/reset-password" class="text-[13px] text-[#9A9A9A] hover:text-white">Forgot password?</router-link>
             <div class="flex gap-2">
+              <button type="button" class="inline-flex h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-3 text-[13px] font-semibold text-white transition-colors duration-[120ms] hover:border-white" @click="loginWithPasskey">Passkey</button>
               <router-link to="/register" class="inline-flex h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-4 text-[13px] font-semibold text-white transition-colors duration-[120ms] hover:border-white" role="button">Sign up</router-link>
               <button type="submit" class="h-[40px] shrink-0 cursor-pointer rounded-[10px] bg-white px-4 text-[13px] font-semibold text-black transition-colors duration-[120ms] hover:bg-[#E5E5E5]">Log in</button>
             </div>
           </div>
         </form>
+        <div v-if="oidcProviders.length" class="mt-5 border-t border-[#262626] pt-4">
+          <p class="m-0 mb-2.5 font-mono text-[10.5px] font-medium uppercase tracking-[.08em] text-[#9A9A9A]">Single Sign-On</p>
+          <div class="flex flex-col gap-2">
+            <a v-for="p in oidcProviders" :key="p.name" :href="p.login_url" class="inline-flex h-[40px] items-center justify-center rounded-[10px] border border-[#2E2E2E] bg-[#141414] px-4 text-[13px] font-semibold text-white hover:border-white">Continue with {{ p.display_name }}</a>
+          </div>
+        </div>
       </section>
     </div>
   </main>

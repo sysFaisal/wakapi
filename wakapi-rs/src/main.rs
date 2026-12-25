@@ -194,7 +194,21 @@ async fn main() {
         ))
         .with_state(state);
 
-    // Serve over Unix socket, IPv6, or IPv4 (with optional TLS via rustls).
+    // Serve concurrently over every enabled listener: Unix socket, IPv4, and IPv6
+    // (with optional TLS via rustls on TCP listeners).
+    let tls_acceptor = if config.has_tls() {
+        let cert_path = config.server.tls_cert_path.as_deref().unwrap().trim();
+        let key_path = config.server.tls_key_path.as_deref().unwrap().trim();
+        Some(
+            load_tls_acceptor(cert_path, key_path)
+                .unwrap_or_else(|e| panic!("failed to load TLS cert/key: {}", e)),
+        )
+    } else {
+        None
+    };
+
+    let mut servers = tokio::task::JoinSet::new();
+
     if let Some(socket_path) = config.listen_socket() {
         #[cfg(unix)]
         {
@@ -207,8 +221,12 @@ async fn main() {
                 std::fs::Permissions::from_mode(config.server.listen_socket_mode),
             );
             tracing::info!("listening on unix://{}", socket_path);
-            axum::serve(listener, app).await.expect("server error");
-            return;
+            let app_clone = app.clone();
+            servers.spawn(async move {
+                axum::serve(listener, app_clone)
+                    .await
+                    .expect("unix socket server error");
+            });
         }
         #[cfg(not(unix))]
         {
@@ -216,30 +234,44 @@ async fn main() {
         }
     }
 
-    let addr = if let Some(v6) = config.listen_ipv6() {
-        format!("[{}]:{}", v6, config.server.port)
-    } else {
-        format!("{}:{}", config.listen_ipv4(), config.server.port)
-    };
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
-        .unwrap_or_else(|e| panic!("failed to bind {}: {}", addr, e));
+    let mut tcp_addrs = Vec::new();
+    if let Some(v4) = config.listen_ipv4_opt() {
+        tcp_addrs.push(format!("{}:{}", v4, config.server.port));
+    }
+    if let Some(v6) = config.listen_ipv6() {
+        tcp_addrs.push(format!("[{}]:{}", v6, config.server.port));
+    }
+    if tcp_addrs.is_empty() && servers.is_empty() {
+        tcp_addrs.push(format!("127.0.0.1:{}", config.server.port));
+    }
 
-    if config.has_tls() {
-        let cert_path = config.server.tls_cert_path.as_deref().unwrap().trim();
-        let key_path = config.server.tls_key_path.as_deref().unwrap().trim();
-        let tls_acceptor = load_tls_acceptor(cert_path, key_path)
-            .unwrap_or_else(|e| panic!("failed to load TLS cert/key: {}", e));
-        tracing::info!("listening on https://{}", addr);
-        serve_tls(listener, tls_acceptor, app).await;
-    } else {
-        tracing::info!("listening on http://{}", addr);
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .expect("server error");
+    for addr in tcp_addrs {
+        let listener = tokio::net::TcpListener::bind(&addr)
+            .await
+            .unwrap_or_else(|e| panic!("failed to bind {}: {}", addr, e));
+        let app_clone = app.clone();
+        if let Some(acceptor) = tls_acceptor.clone() {
+            tracing::info!("listening on https://{}", addr);
+            servers.spawn(async move {
+                serve_tls(listener, acceptor, app_clone).await;
+            });
+        } else {
+            tracing::info!("listening on http://{}", addr);
+            servers.spawn(async move {
+                axum::serve(
+                    listener,
+                    app_clone.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                .expect("server error");
+            });
+        }
+    }
+
+    while let Some(res) = servers.join_next().await {
+        if let Err(e) = res {
+            tracing::error!("server task exited with error: {}", e);
+        }
     }
 }
 
