@@ -1,613 +1,214 @@
-<p align="center">
-  <img src="static/assets/images/logo-gh.svg" width="350">
-</p>
+# wakapi-rs (Fase 0–12)
 
-<p align="center">
-  <img src="https://img.shields.io/github/license/muety/wakapi">
-  <a href="https://liberapay.com/muety/"><img src="https://img.shields.io/liberapay/receives/muety.svg?logo=liberapay"></a>
-  <img src="https://wakapi.dev/api/badge/n1try/interval:any/project:wakapi?label=wakapi">
-  <img src="https://img.shields.io/github/languages/code-size/muety/wakapi">
-  <a href="https://goreportcard.com/report/github.com/muety/wakapi"><img src="https://goreportcard.com/badge/github.com/muety/wakapi"></a>
-  <a href="https://sonarcloud.io/dashboard?id=muety_wakapi"><img src="https://sonarcloud.io/api/project_badges/measure?project=muety_wakapi&metric=ncloc"></a>
-</p>
+Port Wakapi dari Go ke Rust dengan stack Axum + sqlx (SQLite / Postgres / MySQL) + Tokio.
 
-<h3 align="center">A minimalist, self-hosted WakaTime-compatible backend for coding statistics.</h3>
-
-<div align="center">
-  <h3>
-    <a href="https://wakapi.dev">Website</a>
-    <span> | </span>
-    <a href="#-features">Features</a>
-    <span> | </span>
-    <a href="#%EF%B8%8F-how-to-use">How to use</a>
-    <span> | </span>
-    <a href="https://github.com/muety/wakapi/issues">Issues</a>
-    <span> | </span>
-    <a href="https://github.com/muety">Contact</a>
-  </h3>
-</div>
-
-<p align="center">
-  <img src="static/assets/images/screenshot.webp" width="500px">
-</p>
-
-> [!IMPORTANT]
-> Due to limited time available on the maintainers' part, we temporarily do not accept pull requests. Please refrain from submitting contributions for the time being.
-
-## 🚀 Features
-
-* ✅ Free and open-source
-* ✅ Built by developers for developers
-* ✅ Statistics for projects, languages, editors, hosts and operating systems
-* ✅ Badges
-* ✅ Weekly E-Mail reports
-* ✅ REST API
-* ✅ Partially compatible with WakaTime
-* ✅ WakaTime integration
-* ✅ Support for Prometheus exports
-* ✅ Lightning fast
-* ✅ Self-hosted
-
-## ⌨️ How to use?
-
-There are different options for how to use Wakapi, ranging from our hosted cloud service to self-hosting it. Regardless of which option choose, you will always have to do the [client setup](#-client-setup) in addition.
-
-### ☁️ Option 1: Use [wakapi.dev](https://wakapi.dev)
-
-If you want to try out a free, hosted cloud service, all you need to do is create an account and then set up your client-side tooling (see below).
-
-### 📦 Option 2: Quick-run a release
+## Menjalankan
 
 ```bash
-$ curl -L https://wakapi.dev/get | bash
+cargo build
+cp config.example.yml config.yml
+./target/debug/wakapi-rs --config config.yml
+# atau: cargo run -- --config config.yml
+./target/debug/wakapi-rs --version
 ```
 
-### 🐳 Option 3: Use Docker
+Default listen `127.0.0.1:3000`. Config minimal:
+
+```yaml
+server:
+  listen_ipv4: 127.0.0.1
+  port: 3000
+  base_path: /
+db:
+  name: wakapi_db.db
+  dialect: sqlite3
+  max_conn: 10
+app:
+  heartbeat_max_age: '168h'
+```
+
+Dialect selain `sqlite3` ditolak saat load config.
+
+## Endpoint
+
+### Fase 0–2 (inti)
+
+- `GET /api/health` — JSON `{"app":1,"db":1}` bila `Content-Type` mengandung `application/json`, selain itu teks `app=1\ndb=1`.
+- `POST /api/heartbeat`, `/api/heartbeats`, `/api/users/{user}/heartbeats(.bulk)`, `/api/v1/users/{user}/heartbeats(.bulk)`, `/api/compat/wakatime/v1/users/{user}/heartbeats(.bulk)` — body single object atau array; auth API key full access (`Authorization: Basic/Bearer <base64>` atau `?api_key=`); response 201 `{"responses":[[data,status],...]}`.
+- `GET /api/summary` — auth API key (readonly boleh); query `interval`, `from`, `to`, `project`, `language`, `editor`, `operating_system`, `machine`, `label`; memakai tabel `summaries`/`summary_items` persisten (Fase 2) dan recompute bila `recompute=true`.
+
+### Fase 3.1 (fondasi API kecil)
+
+- `GET /api/` — teks root sesuai User-Agent (deteksi sederhana ponytail).
+- `POST /api/plugins/errors` — simpan diagnostics plugin (tabel `diagnostics`).
+- `GET /api/avatar/{*rest}` — avatar SVG identicon deterministik dari hash username (TODO library codeberg/avatars).
+
+### Fase 3.2 (badges + shields)
+
+- `GET /api/badge/{user}/{*rest}` — badge SVG durasi (`utils/badge.rs`, renderer minimal sendiri; TODO pixel-perfect vs narqo/go-badge). Tanpa cache 1 jam (ponytail TODO).
+- `GET /api/compat/shields/v1/{user}/{*rest}` — JSON shields.io.
+
+### Fase 3.3 (WakaTime compat: users/summaries/stats/statusbar/all-time)
+
+Pola path di bawah tersedia juga tanpa prefix `/compat/wakatime/v1` bila dicatat; auth memakai `CheckEffectiveUser` (tanpa principal 401 `401 unauthorized`, `current` = user terotorisasi, user lain hanya admin, user tak dikenal juga 401).
+
+- `GET /api/compat/wakatime/v1/users/{user}` dan `/api/v1/users/{user}`.
+- `GET /api/compat/wakatime/v1/users/{user}/summaries?range=...` atau `?start=&end=`.
+- `GET /api/compat/wakatime/v1/users/{user}/stats/{range}` (+ `/api/v1/users/{user}/stats/{range}` dan tanpa `{range}`).
+- `GET /api/compat/wakatime/v1/users/{user}/statusbar/{range}` (+ `/api/users/{user}/statusbar/{range}`, `/api/v1/users/{user}/statusbar/{range}`).
+- `GET /api/compat/wakatime/v1/users/{user}/all_time_since_today`.
+
+### Fase 3.4 (WakaTime compat: projects/heartbeats GET/user_agents/leaders)
+
+- `GET /api/compat/wakatime/v1/users/{user}/projects[?q=]` dan `/projects/{id}` — statistik per project (alias merge, sort `Last` desc).
+- `GET /api/compat/wakatime/v1/users/{user}/heartbeats?date=YYYY-MM-DD` — heartbeats satu hari (augment label dari language mapping).
+- `GET /api/compat/wakatime/v1/users/{user}/user_agents` — meniru bug Go di SQLite: 500 `something went wrong` bila ada baris UA, 200 data kosong bila tidak ada (ponytail TODO di kode; hapus bila upstream memperbaiki scan `min(time)`/`max(time)` int64 ke `*time.Time`).
+- `GET /api/compat/wakatime/v1/leaders[?language=&page=&page_size=]` — leaderboard dari tabel `leaderboard_items` apa adanya (seed di parity); generator leaderboard belum ada (TODO Fase 6). Config: `app.leaderboard_enabled` (default `true`; `false` membuat handler Go panic 500 kosong karena service nil tapi route tetap terdaftar), `app.leaderboard_scope` (default `7_days`), `app.leaderboard_require_auth`.
+
+### Fase 3.5 (activity chart + metrics)
+
+- `GET /api/activity/chart/{user}.svg[?dark=&noattr=]` — chart kontribusi gaya GitHub 12 bulan (grid 7 baris, fade `#DCE3E1`/`#242B3A` → `#047857`), `Content-Type: image/svg+xml`, `Cache-Control: max-age=21600`. Tanpa akhiran `.svg` → 404 `404 not found`; user tak dikenal → 404 kosong; bukan pemilik dan `share_activity_chart=false` → 403 kosong. `dark`/`noattr` selain `"false"` mengaktifkan mode gelap/tanpa atribusi. Tanpa cache TTL 6 jam di service (ponytail TODO).
+- `GET /api/metrics` (+ `/api/metrics/`) — hanya bila `security.expose_metrics=true` (default `false` di Go); tanpa itu path tidak terdaftar → 404 Go (`404 page not found\n`). Tanpa principal → 401 `401 unauthorized`. Metric user (cumulative/seconds/heartbeats, per-dimensi `*_seconds_total{name=}`, `rank`, `db_total_bytes`); metric admin bila `is_admin` (`admin_*`, per-user heartbeats/time untuk user aktif). Runtime Go (goroutine/mem/GC) dinilai 0 dan 7 queue job statis 0 (ponytail TODO).
+
+Konfigurasi Fase 3.5: `security.expose_metrics` (default `false`), `app.inactive_days` (default `7`, dipakai `GetActive` metrics admin).
+
+Known-gap Fase 3.5: cabang 403 activity (`share_activity_chart=false`) tidak terjangkau di parity Go vs Rust karena migrasi Go `20241220-share_activity_chart_flag` menyetel flag semua user seed menjadi 1 saat startup (Rust tanpa migrasi itu). Parity seed menyetel flag `user1=1` eksplisit agar happy-path (200) terbandingkan.
+
+### Fase 4.1 (session cookie auth)
+
+- Cookie `wakapi_auth` memakai format `gorilla/securecookie` Go: HMAC-SHA256 lalu AES-256-CTR, key diturunkan dengan HKDF-SHA256 dari `security.cookie_key`. Cookie yang diterbitkan Go diterima Rust dan sebaliknya (`scripts/parity.py` membangun cookie dengan `src/bin/cookiegen.rs`).
+- Middleware `WebUser` (cookie saja) untuk route web; `AuthUser` (cookie, API key Basic/Bearer/`?api_key=`) untuk route API. Binding cookie memakai `sha256(password_hash)` dan dibandingkan constant-time; cookie kedaluwarsa/berubah password/`disabled` ditolak.
+- `security.cookie_max_age` (default `172800` detik, fallback 2 jam bila <= 0). Cookie diperbarui hanya saat sisa umur melewati ambang refresh Go.
+
+### Fase 4.2 (setup / signup / login / logout)
+
+- `GET /setup`, `POST /setup`, `GET|POST /login`, `GET|POST /signup`, `POST /logout` (`/logout/` juga).
+- Hash password Argon2id format PHC `$argon2id$v=19$m=65536,t=1,p=N$...`: salt 16 byte, key 32 byte, pepper = `strings.TrimSpace(plain) + security.password_salt` (kompatibel `utils.HashArgon2Id` Go). Verifikasi juga menerima hash bcrypt lama.
+- Rate limit in-memory fixed window per IP: signup (`security.signup_max_rate`, default `5/1h`), login (`security.login_max_rate`, default `10/1m`). Melebihi batas → `429` body `Too Many Requests\n`. IP diambil dari `X-Real-IP`, lalu `X-Forwarded-For`, fallback `local` (ponytail: tanpa Redis/distributed counter seperti Go).
+- Error form (`decode` gorilla/schema) → `400 missing parameters`; field tak dikenal juga ditolak. `security.disable_local_auth` mematikan login lokal.
+- Redirect sukses/gagal memakai target yang sama persis dengan Go (termasuk target 404, mis. `/settings`), dan target kosong dinormalisasi ke `/`.
+- Known-gap: `POST /setup` adalah ekstensi Rust (guard user pertama) karena Go hanya punya `GET /setup`; signup user pertama via `POST /signup` (`numUsers == 0` → `is_admin`). Tidak dipakai parity.
+
+### Fase 4.3 (captcha)
+
+- `GET /captcha/{id}.png` — PNG captcha 6 digit (`utils/captcha.rs`, renderer sendiri: truecolor, font 5x7, noise titik + garis sinus; bukan byte-identik dengan Go).
+- Memory store dengan expiry, id 20 karakter alfanumerik, `VerifyString` menghapus id setelah dipakai, cleanup setelah >100 insert dan umur >10 menit (meniru Go).
+- `signup_captcha=true` mewajibkan `captcha_id` + `captcha` valid pada signup; salah/kosong → `400`.
+- `/captcha/{id}.png` tak dikenal → `200` body kosong dengan header cache (Go mengabaikan error `WriteImage`); hanya akhiran `.png` yang di-route.
+
+### Fase 4.4 (settings backend)
+
+- `GET /settings` (body minimal; template UI menyusul di Fase 5).
+- `POST /settings` dengan `action`: `update_user`, `change_password`, `reset_apikey`, `add_api_key`, `delete_api_key`, `add_alias`, `delete_alias`, `add_label`, `delete_label`, `add_mapping`, `delete_mapping`. Action tak dikenal → `400 unknown action requests`.
+- Autentikasi cookie saja (`WebUser`); tanpa auth → `302` ke `/` dengan flash `unauthorized` (bukan 401). Response settings tidak membawa `Set-Cookie` karena Go memanggil `WriteHeader` sebelum render template.
+- Status penting: `update_user` invalid → `400`, ganti timezone → `202` (pesan regenerasi); `change_password` non-local → `400`, password lama salah → `401`; `delete_api_key` key utama → `400`, tidak ada → `404`; `add_label`/`delete_label` invalid → `400`/`404`; `add_mapping` duplikat → `409`, `delete_mapping` id bukan angka → `500`, mapping user lain → `403`.
+- Known-gap: perubahan timezone tidak benar-benar meregenerasi summary (202 sama, recompute lazy); `add_mapping` dengan extension kosong → `500` body kosong (Go `panic` karena `extension[0]`, chi Recoverer merespons 500 kosong); action di luar daftar (sharing, leaderboard, invite, clear data, delete account, WakaTime) belum di-port.
+
+### Fase 6 (cron scheduler, generator leaderboard, housekeeping)
+
+- Scheduler cron internal (`utils/cron.rs`, parser 6 field detik: `*`, range, step, list) menjalankan job pada ekspresi dari config: `app.aggregation_time` (default `0 15 2 * * *`, kompatibel format lama `HH:MM`), `app.leaderboard_generation_time` (default `0 0 6 * * *,0 0 18 * * *`, comma-separated), `app.data_cleanup_time` (default `0 0 6 * * 0`), `app.optimize_database_time` (default `0 0 8 1 * *`).
+- Semua job cron berjalan pada satu antrian serial (meniru worker tunggal artifex Go) supaya tidak berebut write lock SQLite.
+- Generator leaderboard (`services/leaderboard.rs::generate`): untuk semua user `public_leaderboard=1`, hapus item interval lama lalu regenerasi item umum (total − waktu bahasa unknown) dan item agregat per bahasa (meng exclude key unknown) pada scope `app.leaderboard_scope`. ponytail: total dihitung live dari durations, bukan dari tabel summaries persisten seperti Go (`Retrieve`); `leaderboard_items.total` tetap nanodetik seperti kontrak GORM `time.Duration`.
+- Housekeeping (`services/housekeeping.rs`): `data_retention_months > 0` menghapus heartbeats/durations/summaries user sebelum cutoff (dukungan `data_cleanup_dry_run`); `max_inactive_months > 0` menghapus user tanpa data yang tidak login sejak cutoff; `VACUUM` berkala pada `optimize_database_time`.
+- Koneksi SQLite kini WAL + `busy_timeout` 15 detik.
+- Pasca-startup non-quick_start: satu agregasi awal setelah 60 detik + jadwal cron harian.
+
+Seed user/api_key (contoh):
 
 ```bash
-# Create a persistent volume
-$ docker volume create wakapi-data
-
-$ SALT="$(cat /dev/urandom | LC_ALL=C tr -dc 'a-zA-Z0-9' | fold -w ${1:-32} | head -n 1)"
-
-# Run the container
-$ docker run -d \
-  --init \
-  -p 3000:3000 \
-  -e "WAKAPI_PASSWORD_SALT=$SALT" \
-  -v wakapi-data:/data \
-  --name wakapi \
-  --restart unless-stopped \
-  ghcr.io/muety/wakapi:latest
+python3 - <<'PY'
+import sqlite3, time
+db = sqlite3.connect("wakapi_db.db")
+now = int(time.time() * 1000)
+db.execute("INSERT INTO users (id, api_key, email, created_at, last_logged_in_at, has_data, heartbeats_timeout_sec) VALUES (?,?,?,?,?,0,600)", ("user1", "apikey1", "u@example.com", now, now))
+db.commit()
+PY
 ```
 
-**Note:** By default, SQLite is used as a database. To run Wakapi in Docker with MySQL or Postgres, see [Dockerfile](https://github.com/muety/wakapi/blob/master/Dockerfile) and [config.default.yml](https://github.com/muety/wakapi/blob/master/config.default.yml) for further options.
-
-If you want to run Wakapi on **Kubernetes**, there is [wakapi-helm-chart](https://github.com/ricristian/wakapi-helm-chart) for quick and easy deployment.
-
-#### Docker Compose
-
-Alternatively, you can use Docker Compose for an even more straightforward deployment. See [compose.yml](https://github.com/muety/wakapi/blob/master/compose.yml) for configuration details.
-
-Wakapi supports [Docker Secrets](https://docs.docker.com/compose/how-tos/use-secrets/) for the following variables: `WAKAPI_PASSWORD_SALT`, `WAKAPI_DB_PASSWORD`, `WAKAPI_MAIL_SMTP_PASS`. You can set these either by having them mounted as a secret file, or directly pass them as environment variables.
-
-##### Example
+Smoke test otomatis (build, server port 3001, DB temp, seed, curl):
 
 ```bash
-export WAKAPI_PASSWORD_SALT=changeme
-export WAKAPI_DB_PASSWORD=changeme
-export WAKAPI_MAIL_SMTP_PASS=changeme
-
-docker compose up -d
+./scripts/smoke.sh
 ```
 
-If you prefer to persist data in a local directory while using SQLite as the database, make sure to set the correct `user` option in the Docker Compose configuration to avoid permission issues.
+## Parity
 
-### 🧑‍💻 Option 4: Compile and run from source
+`scripts/parity.py` menjalankan server Go dan Rust dengan DB copy identik lalu membandingkan 166 kasus: status, header penting, body JSON/teks, cookie auth (keberadaan/nilai), redirect, plus tabel `durations`/`summaries`/`summary_items` dan mutasi settings (`users`, `aliases`, `project_labels`, `language_mappings`, `api_keys`). Normalisasi hanya untuk drift `from`/`to`, teks decode error JSON, dan nilai acak (cookie/salt/UUID/password hash — dibandingkan keberadaannya saja).
 
 ```bash
-# Build and install
-# Alternatively: go build -o wakapi
-$ go install github.com/muety/wakapi@latest
-
-# Get default config and customize
-$ curl -o wakapi.yml https://raw.githubusercontent.com/muety/wakapi/master/config.default.yml
-$ vi wakapi.yml
-
-# Run it
-$ ./wakapi -config wakapi.yml
+python3 scripts/parity.py   # butuh Go toolchain untuk membangun server pembanding
+./scripts/smoke.sh
 ```
 
-**Note:** Check the comments in `config.yml` for best practices regarding security configuration and more.
+## Yang di-skip (Fase 0–4)
 
-💡 When running Wakapi standalone (without Docker), it is recommended to run it as a [SystemD service](etc/wakapi.service).
+UI SSR/template (Fase 5, digantikan SPA Vue), WebAuthn, OIDC, Stripe, mail (verifikasi email, reset password via email, notifikasi import), swagger, sentry. Generator machines di-skip karena di `main.go` Go tidak terdaftar di `RegisterRoutes`.
 
-### 💻 Client setup
+## Dukungan multi-database (Fase 7)
 
-Wakapi relies on the open-source [WakaTime](https://github.com/wakatime/wakatime-cli) client tools. In order to collect statistics for Wakapi, you need to set them up.
+Backend mendukung tiga dialect lewat sqlx `AnyPool` (`src/db.rs`):
 
-1. **Set up WakaTime** for your specific IDE or editor. Please refer to the respective [plugin guide](https://wakatime.com/plugins)
-2. **Edit your local `~/.wakatime.cfg`** file as follows.
+- `sqlite3` (default): file path di `db.name`, migrasi `0001..0005` lewat tabel `_wakapi_migrations`; kolom bool `INTEGER`.
+- `postgres`: `db.name` DSN penuh (`postgres://user:pass@host:port/dbname`), DDL idempoten `migrations/any/postgres_schema.sql` dijalankan tiap startup, bool native `BOOLEAN`.
+- `mysql`: `db.name` DSN penuh (`mysql://user:pass@host:port/dbname`), DDL idempoten `migrations/any/mysql_schema.sql`, bool disimpan `SMALLINT` (Any driver tidak memetakan `TINYINT`/BOOLEAN MySQL).
 
-```ini
-[settings]
+Contoh config:
 
-# Your Wakapi server URL or 'https://wakapi.dev/api' when using the cloud server
-api_url = http://localhost:3000/api
-
-# Your Wakapi API key (get it from the web interface after having created an account)
-api_key = 406fe41f-6d69-4183-a4cc-121e0c524c2b
+```yaml
+db:
+  dialect: mysql            # sqlite3 | postgres | mysql
+  name: mysql://wakapi:wakapi@127.0.0.1:33306/wakapi
 ```
 
-Optionally, you can set up a [client-side proxy](https://github.com/muety/wakapi/wiki/Advanced-Setup:-Client-side-proxy) in addition.
-
-#### WakaTime integration
-You can use WakaTime and Wakapi in parallel, that is, have your coding activity tracked in both systems. 
-This can be configured either on the **client-side (preferred)** on a system-wide- or per-project basis or using Wakapi's **relay** functionality (__Settings → Integrations__) to forward heartbeats to WakaTime.
-
-**Example:**
-```ini
-[settings]
-api_key = waka-api-key
-
-[api_urls]
-.* = https://wakapi.dev/api|wakapi-api-key
-```
-
-The API key in `[settings]` is used for WakaTime's default API, while `[api_urls]` defines additional destinations. Do not add multiple `.*` entries because duplicate keys are invalid in an INI file and are ignored by `wakatime-cli`.
-
-See [wakatime-cli usage](https://github.com/wakatime/wakatime-cli/blob/develop/USAGE.md#api-urls-section) for details.
-
-## 🔧 Configuration options
-
-You can specify configuration options either via a config file (default: `config.yml`, customizable through the `-c` argument) or via environment variables. Here is an overview of all options.
-
-| YAML key / Env. variable                                                                    | Default                                          | Description                                                                                                                                                                                                                         |
-|---------------------------------------------------------------------------------------------|--------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `env` /<br>`ENVIRONMENT`                                                                    | `dev`                                            | Whether to use development- or production settings                                                                                                                                                                                  |
-| `app.leaderboard_enabled` /<br>`WAKAPI_LEADERBOARD_ENABLED`                                 | `true`                                           | Whether to enable the public leaderboard                                                                                                                                                                                            |
-| `app.leaderboard_scope` /<br>`WAKAPI_LEADERBOARD_SCOPE`                                     | `7_days`                                         | Aggregation interval for public leaderboard (see [here](https://github.com/muety/wakapi/blob/7d156cd3edeb93af2997bd95f12933b0aabef0c9/config/config.go#L71) for allowed values)                                                     |
-| `app.leaderboard_generation_time` /<br>`WAKAPI_LEADERBOARD_GENERATION_TIME`                 | `0 0 6 * * *,0 0 18 * * *`                       | One or multiple times of day at which to re-calculate the leaderboard                                                                                                                                                               |
-| `app.leaderboard_require_auth` /<br>`WAKAPI_LEADERBOARD_REQUIRE_AUTH`                       | `false`                                          | Restrict leaderboard access to logged in users only                                                                                                                                                                                 |
-| `app.aggregation_time` /<br>`WAKAPI_AGGREGATION_TIME`                                       | `0 15 2 * * *`                                   | Time of day at which to periodically run summary generation for all users                                                                                                                                                           |
-| `app.report_time_weekly` /<br>`WAKAPI_REPORT_TIME_WEEKLY`                                   | `0 0 18 * * 5`                                   | Week day and time at which to send e-mail reports                                                                                                                                                                                   |
-| `app.data_cleanup_time` /<br>`WAKAPI_DATA_CLEANUP_TIME`                                     | `0 0 6 * * 0`                                    | When to perform data cleanup operations (see `app.data_retention_months`)                                                                                                                                                           |
-| `app.optimize_database_time` /<br>`WAKAPI_OPTIMIZE_DATABASE_TIME`                           | `0 0 8 1 * *`                                    | When to perform database vacuuming (SQLite, Postgres) or table optimization (MySQL)                                                                                                                                                 |
-| `app.import_enabled` /<br>`WAKAPI_IMPORT_ENABLED`                                           | `true`                                           | Whether data imports from WakaTime or other Wakapi instances are permitted                                                                                                                                                          |
-| `app.import_batch_size` /<br>`WAKAPI_IMPORT_BATCH_SIZE`                                     | `50`                                             | Size of batches of heartbeats to insert to the database during importing from external services                                                                                                                                     |
-| `app.import_backoff_min` /<br>`WAKAPI_IMPORT_BACKOFF_MIN`                                   | `5`                                              | "Cooldown" period in minutes before user may attempt another data import                                                                                                                                                            |
-| `app.import_max_rate` /<br>`WAKAPI_IMPORT_MAX_RATE`                                         | `24`                                             | Minimum number of hours to wait after a successful data import before user may attempt another one                                                                                                                                  |
-| `app.import_hosts_whitelist` /<br>`WAKAPI_IMPORT_HOSTS_WHITELIST`                           | -                                                | List of whitelisted hostnames for data import (wildcards allowed, empty list means allow all)                                                                                                                                       |
-| `app.inactive_days` /<br>`WAKAPI_INACTIVE_DAYS`                                             | `7`                                              | Number of days after which to consider a user inactive (only for metrics)                                                                                                                                                           |
-| `app.heartbeat_max_age /`<br>`WAKAPI_HEARTBEAT_MAX_AGE`                                     | `4320h`                                          | Maximum acceptable age of a heartbeat (see [`ParseDuration`](https://pkg.go.dev/time#ParseDuration))                                                                                                                                |
-| `app.warm_caches /`<br>`WAKAPI_WARM_CACHES`                                                 | `true`                                           | Whether to perform some initial cache warming upon startup                                                                                                                                                                          |
-| `app.custom_languages`                                                                      | -                                                | Map from file endings to language names                                                                                                                                                                                             |
-| `app.avatar_url_template` /<br>`WAKAPI_AVATAR_URL_TEMPLATE`                                 | (see [`config.default.yml`](config.default.yml)) | URL template for external user avatar images (e.g. from [Dicebear](https://dicebear.com) or [Gravatar](https://gravatar.com))                                                                                                       |
-| `app.date_format` /<br>`WAKAPI_DATE_FORMAT`                                                 | `Mon, 02 Jan 2006`                               | Go time format strings to format human-readable date (see [`Time.Format`](https://pkg.go.dev/time#Time.Format))                                                                                                                     |
-| `app.datetime_format` /<br>`WAKAPI_DATETIME_FORMAT`                                         | `Mon, 02 Jan 2006 15:04`                         | Go time format strings to format human-readable datetime (see [`Time.Format`](https://pkg.go.dev/time#Time.Format))                                                                                                                 |
-| `app.support_contact` /<br>`WAKAPI_SUPPORT_CONTACT`                                         | `hostmaster@wakapi.dev`                          | E-Mail address to display as a support contact on the page                                                                                                                                                                          |
-| `app.data_retention_months` /<br>`WAKAPI_DATA_RETENTION_MONTHS`                             | `-1`                                             | Maximum retention period in months for user data (heartbeats) (-1 for unlimited)                                                                                                                                                    |
-| `app.max_inactive_months` /<br>`WAKAPI_MAX_INACTIVE_MONTHS`                                 | `12`                                             | Maximum number of inactive months after which to delete user accounts without data (-1 for unlimited)                                                                                                                               |
-| `server.port` /<br> `WAKAPI_PORT`                                                           | `3000`                                           | Port to listen on                                                                                                                                                                                                                   |
-| `server.listen_ipv4` /<br> `WAKAPI_LISTEN_IPV4`                                             | `127.0.0.1`                                      | IPv4 network address to listen on (set to `'-'` to disable IPv4)                                                                                                                                                                    |
-| `server.listen_ipv6` /<br> `WAKAPI_LISTEN_IPV6`                                             | `::1`                                            | IPv6 network address to listen on (set to `'-'` to disable IPv6)                                                                                                                                                                    |
-| `server.listen_socket` /<br> `WAKAPI_LISTEN_SOCKET`                                         | -                                                | UNIX socket to listen on (set to `'-'` to disable UNIX socket)                                                                                                                                                                      |
-| `server.listen_socket_mode` /<br> `WAKAPI_LISTEN_SOCKET_MODE`                               | `0666`                                           | Permission mode to create UNIX socket with                                                                                                                                                                                          |
-| `server.log_format` /<br> `WAKAPI_LOG_FORMAT`                                               | `text`                                           | Format for structured logging (plain text or JSON) (options: `text`, `json`)                                                                                                                                                        |
-| `server.log_query_strings` /<br> `WAKAPI_LOG_QUERY_STRINGS`                                 | `true`                                           | Whether to include URL query strings in request logs (sensitive params like are always redacted regardless)                                                                                                            |
-| `server.timeout_sec` /<br> `WAKAPI_TIMEOUT_SEC`                                             | `30`                                             | Request timeout in seconds                                                                                                                                                                                                          |
-| `server.tls_cert_path` /<br> `WAKAPI_TLS_CERT_PATH`                                         | -                                                | Path of SSL server certificate (leave blank to not use HTTPS)                                                                                                                                                                       |
-| `server.tls_key_path` /<br> `WAKAPI_TLS_KEY_PATH`                                           | -                                                | Path of SSL server private key (leave blank to not use HTTPS)                                                                                                                                                                       |
-| `server.base_path` /<br> `WAKAPI_BASE_PATH`                                                 | `/`                                              | Web base path (change when running behind a proxy under a sub-path)                                                                                                                                                                 |
-| `server.public_url` /<br> `WAKAPI_PUBLIC_URL`                                               | `http://localhost:3000`                          | URL at which your Wakapi instance can be found publicly                                                                                                                                                                             |
-| `security.disable_local_auth` /<br> `WAKAPI_DISABLE_LOCAL_AUTH`                             | `false`                                          | Disables login via local credentials (username and password) to enforce OIDC provider login                                                                                                                                         |
-| `security.disable_webauthn` /<br> `WAKAPI_DISABLE_WEBAUTHN`                                 | `true`                                           | Disables login via WebAuthn (security keys, biometrics, etc.)                                                                                                                                                                       |
-| `security.password_salt` /<br> `WAKAPI_PASSWORD_SALT`                                       | -                                                | Pepper to use for password hashing                                                                                                                                                                                                  |
-| `security.cookie_key` /<br> `WAKAPI_COOKIE_KEY`                                             | -                                                | Base64 encoded key (should decode to at least 32 bytes) used to used derive session and authentication keys. If left empty, a random key is generated on startup.                                                                   |
-| `security.insecure_cookies` /<br> `WAKAPI_INSECURE_COOKIES`                                 | `true`                                           | Whether or not to allow cookies over HTTP. For production, it is **highly recommended** to serve Wakapi via HTTPS and set this to `false`.                                                                                          |
-| `security.cookie_max_age` /<br> `WAKAPI_COOKIE_MAX_AGE`                                     | `172800`                                         | Lifetime of authentication cookies in seconds or `0` to use [Session](https://developer.mozilla.org/en-US/docs/Web/HTTP/Cookies#Define_the_lifetime_of_a_cookie) cookies                                                            |
-| `security.allow_signup` /<br> `WAKAPI_ALLOW_SIGNUP`                                         | `true`                                           | Whether to enable local user registration                                                                                                                                                                                           |
-| `security.oidc_allow_signup` /<br> `WAKAPI_OIDC_ALLOW_SIGNUP`                               | `true`                                           | Whether to enable user registration via OIDC                                                                                                                                                                                        |
-| `security.oidc_insecure` /<br> `WAKAPI_OIDC_INSECURE`                                       | `false`                                          | Skip TLS certificate validation for OIDC provider (only for debugging purposes!)                                                                                                                                                    |
-| `security.signup_captcha` /<br> `WAKAPI_SIGNUP_CAPTCHA`                                     | `false`                                          | Whether the registration form requires solving a CAPTCHA                                                                                                                                                                            |
-| `security.invite_codes` /<br> `WAKAPI_INVITE_CODES`                                         | `true`                                           | Whether to enable registration by invite codes. Primarily useful if registration is disabled (invite-only server).                                                                                                                  |
-| `security.disable_frontpage` /<br> `WAKAPI_DISABLE_FRONTPAGE`                               | `false`                                          | Whether to disable landing page (useful for personal instances)                                                                                                                                                                     |
-| `security.expose_metrics` /<br> `WAKAPI_EXPOSE_METRICS`                                     | `false`                                          | Whether to expose Prometheus metrics under `/api/metrics`                                                                                                                                                                           |
-| `security.trusted_header_auth` /<br> `WAKAPI_TRUSTED_HEADER_AUTH`                           | `false`                                          | Whether to enable trusted header authentication for reverse proxies (see [#534](https://github.com/muety/wakapi/issues/534)). **Use with caution!**                                                                                 |
-| `security.trusted_header_auth_key` /<br> `WAKAPI_TRUSTED_HEADER_AUTH_KEY`                   | `Remote-User`                                    | Header field for trusted header authentication. **Caution:** proxy must be configured to strip this header from client requests!                                                                                                    |
-| `security.trusted_header_auth_allow_signup` /<br> `WAKAPI_TRUSTED_HEADER_AUTH_ALLOW_SIGNUP` | `false`                                          | Whether to allow creation of new users based on upstream trusted header authentication (see [#808](https://github.com/muety/wakapi/issues/808))                                                                                     |
-| `security.trust_reverse_proxy_ips` /<br> `WAKAPI_TRUST_REVERSE_PROXY_IPS`                   | -                                                | Comma-separated list of IPv4 or IPv6 addresses or CIDRs of reverse proxies to trust to handle authentication (e.g. `172.17.0.1`, `192.168.0.0/24`, `[::1]`).                                                                        |
-| `security.signup_max_rate` /<br> `WAKAPI_SIGNUP_MAX_RATE`                                   | `5/1h`                                           | Rate limiting config for signup endpoint in format `<max_req>/<multiplier><unit>`, where `unit` is one of `s`, `m` or `h`.                                                                                                          |
-| `security.login_max_rate` /<br> `WAKAPI_LOGIN_MAX_RATE`                                     | `10/1m`                                          | Rate limiting config for login endpoint in format `<max_req>/<multiplier><unit>`, where `unit` is one of `s`, `m` or `h`.                                                                                                           |
-| `security.password_reset_max_rate` /<br> `WAKAPI_PASSWORD_RESET_MAX_RATE`                   | `5/1h`                                           | Rate limiting config for password reset endpoint in format `<max_req>/<multiplier><unit>`, where `unit` is one of `s`, `m` or `h`.                                                                                                  |
-| `security.oidc`                                                                             | `[]`                                             | List of OpenID Connect provider configurations (for details, see [wiki](https://github.com/muety/wakapi/wiki/OpenID-Connect-login-(SSO)))                                                                                           |
-| `security.oidc[0].name` /<br> `WAKAPI_OIDC_PROVIDERS_0_NAME`                                | -                                                | Name / identifier for the OpenID Connect provider (e.g. `gitlab`), case-insensitive (normalized to lowercase internally)                                                                                                            |
-| `security.oidc[0].display_name` /<br> `WAKAPI_OIDC_PROVIDERS_0_DISPLAY_NAME`                | -                                                | Optional "human-readable" display name for the provider presented to the user                                                                                                                                                       |
-| `security.oidc[0].client_id` /<br> `WAKAPI_OIDC_PROVIDERS_0_CLIENT_ID`                      | -                                                | OAuth client name with this provider                                                                                                                                                                                                |
-| `security.oidc[0].client_secret` /<br> `WAKAPI_OIDC_PROVIDERS_0_CLIENT_SECRET`              | -                                                | OAuth client secret with this provider                                                                                                                                                                                              |
-| `security.oidc[0].endpoint` /<br> `WAKAPI_OIDC_PROVIDERS_0_ENDPOINT`                        | -                                                | OpenID Connect provider API entrypoint (for [discovery](https://openid.net/specs/openid-connect-discovery-1_0.html))                                                                                                                |
-| `security.oidc[0].username_claim` /<br> `WAKAPI_OIDC_PROVIDERS_0_USERNAME_CLAIM`            | -                                                | Optionally spcified custom OIDC ID token claim to read username from (by `preferred_username`, `nickname` and `sub` are checked)                                                                                                    |
-| `security.oidc[0].scopes` /<br> `WAKAPI_OIDC_PROVIDERS_0_SCOPES`                            | -                                                | Additional OAuth scopes to request beyond `openid`, `profile` and `email` (to be used in custom username claim). If you want the OIDC provider to issue refresh tokens for longer lasting sessions, add the `offline_access` scope. |
-| `security.oidc[0].pkce` /<br> `WAKAPI_OIDC_PROVIDERS_0_PKCE`                            | `auto`                                                | Whether to use [PKCE](https://auth0.com/blog/demystifying-oauth-security-state-vs-nonce-vs-pkce/#The-Solution--Use-PKCE) for authorization code flow. (one of `auto` (if announced by provider), `always`, `never`. |
-| `db.host` /<br> `WAKAPI_DB_HOST`                                                            | -                                                | Database host                                                                                                                                                                                                                       |
-| `db.port` /<br> `WAKAPI_DB_PORT`                                                            | -                                                | Database port                                                                                                                                                                                                                       |
-| `db.socket` /<br> `WAKAPI_DB_SOCKET`                                                        | -                                                | Database UNIX socket (alternative to `host`) (for MySQL only)                                                                                                                                                                       |
-| `db.user` /<br> `WAKAPI_DB_USER`                                                            | -                                                | Database user                                                                                                                                                                                                                       |
-| `db.password` /<br> `WAKAPI_DB_PASSWORD`                                                    | -                                                | Database password                                                                                                                                                                                                                   |
-| `db.name` /<br> `WAKAPI_DB_NAME`                                                            | `wakapi_db.db`                                   | Database name                                                                                                                                                                                                                       |
-| `db.dialect` /<br> `WAKAPI_DB_TYPE`                                                         | `sqlite3`                                        | Database type (one of `sqlite3`, `mysql`, `postgres`)                                                                                                                                                                               |
-| `db.charset` /<br> `WAKAPI_DB_CHARSET`                                                      | `utf8mb4`                                        | Database connection charset (for MySQL only)                                                                                                                                                                                        |
-| `db.max_conn` /<br> `WAKAPI_DB_MAX_CONNECTIONS`                                             | `2`                                              | Maximum number of database connections                                                                                                                                                                                              |
-| `db.ssl` /<br> `WAKAPI_DB_SSL`                                                              | `false`                                          | Whether to use TLS encryption for database connection (Postgres only)                                                                                                                                                               |
-| `db.compress` /<br> `WAKAPI_DB_COMPRESS`                                                    | `false`                                          | Whether to enable compression for database connection (MySQL only)                                                                                                                                                                  |
-| `db.automgirate_fail_silently` /<br> `WAKAPI_DB_AUTOMIGRATE_FAIL_SILENTLY`                  | `false`                                          | Whether to ignore schema auto-migration failures when starting up                                                                                                                                                                   |
-| `mail.enabled` /<br> `WAKAPI_MAIL_ENABLED`                                                  | `false`                                          | Whether to allow Wakapi to send e-mail (e.g. for password resets)                                                                                                                                                                   |
-| `mail.sender` /<br> `WAKAPI_MAIL_SENDER`                                                    | -                                                | Default sender address for outgoing mails                                                                                                                                                                                           |
-| `mail.skip_verify_mx_record` /<br> `WAKAPI_MAIL_SKIP_VERIFY_MX_RECORD`                      | `false`                                          | Whether to skip validating MX DNS record for user email addresses                                                                                                                                                                   |
-| `mail.provider` /<br> `WAKAPI_MAIL_PROVIDER`                                                | `smtp`                                           | Implementation to use for sending mails (one of [`smtp`])                                                                                                                                                                           |
-| `mail.smtp.host` /<br> `WAKAPI_MAIL_SMTP_HOST`                                              | -                                                | SMTP server address for sending mail (if using `smtp` mail provider)                                                                                                                                                                |
-| `mail.smtp.port` /<br> `WAKAPI_MAIL_SMTP_PORT`                                              | -                                                | SMTP server port (usually 465)                                                                                                                                                                                                      |
-| `mail.smtp.username` /<br> `WAKAPI_MAIL_SMTP_USER`                                          | -                                                | SMTP server authentication username                                                                                                                                                                                                 |
-| `mail.smtp.password` /<br> `WAKAPI_MAIL_SMTP_PASS`                                          | -                                                | SMTP server authentication password                                                                                                                                                                                                 |
-| `mail.smtp.tls` /<br> `WAKAPI_MAIL_SMTP_TLS`                                                | `false`                                          | Whether the SMTP server requires TLS encryption (`false` for STARTTLS or no encryption)                                                                                                                                             |
-| `mail.smtp.skip_verify` /<br> `WAKAPI_MAIL_SMTP_SKIP_VERIFY`                                | `false`                                          | Whether to allow invalid or self-signed certificates for TLS-encrypted SMTP                                                                                                                                                         |
-| `sentry.dsn` /<br> `WAKAPI_SENTRY_DSN`                                                      | –                                                | DSN for to integrate [Sentry](https://sentry.io) for error logging and tracing (leave empty to disable)                                                                                                                             |
-| `sentry.environment` /<br> `WAKAPI_SENTRY_ENVIRONMENT`                                      | (`env`)                                          | Sentry [environment](https://docs.sentry.io/concepts/key-terms/environments/) tag (defaults to `env` / `ENV`)                                                                                                                       |
-| `sentry.enable_tracing` /<br> `WAKAPI_SENTRY_TRACING`                                       | `false`                                          | Whether to enable Sentry request tracing                                                                                                                                                                                            |
-| `sentry.sample_rate` /<br> `WAKAPI_SENTRY_SAMPLE_RATE`                                      | `0.75`                                           | Probability of tracing a request in Sentry                                                                                                                                                                                          |
-| `sentry.sample_rate_heartbeats` /<br> `WAKAPI_SENTRY_SAMPLE_RATE_HEARTBEATS`                | `0.1`                                            | Probability of tracing a heartbeat request in Sentry                                                                                                                                                                                |
-| `quick_start` /<br> `WAKAPI_QUICK_START`                                                    | `false`                                          | Whether to skip initial boot tasks. Use only for development purposes!                                                                                                                                                              |
-| `enable_pprof` /<br> `WAKAPI_ENABLE_PPROF`                                                  | `false`                                          | Whether to expose [pprof](https://pkg.go.dev/runtime/pprof) profiling data as an endpoint for debugging                                                                                                                             |
-
-### Supported databases
-
-Wakapi uses [GORM](https://gorm.io) as an ORM. As a consequence, a set of different relational databases is supported.
-
-* [SQLite](https://sqlite.org/) (>= 3.31) (_default, easy setup_)
-* [MySQL](https://hub.docker.com/_/mysql) (>= 8.0 LTS) (_recommended, because most extensively tested_)
-* [MariaDB](https://hub.docker.com/_/mariadb) (>= 11.4 LTS) (_open-source MySQL alternative_)
-* [Postgres](https://hub.docker.com/_/postgres) (_open-source as well_)
-
-## 🔐 Authentication
-
-Wakapi supports different types of user authentication.
-
-* **Cookie:** This method is used in the browser. Users authenticate by sending along an encrypted, secure, HTTP-only cookie (`wakapi_auth`) that was set in the server's response upon login.
-* **API key:**
-    * **Via header:** This method is inspired by [WakaTime's auth. mechanism](https://wakatime.com/developers/#authentication) and is the common way to authenticate against API endpoints. Users set the `Authorization` header to `Basic <BASE64_TOKEN>`, where the latter part corresponds to your base64-hashed API key.
-    * **Via query param:** Alternatively, users can also pass their plain API key as a query parameter (e.g. `?api_key=86648d74-19c5-452b-ba01-fb3ec70d4c2f`) in the URL with every request.
-    * Note that API keys are only accepted for API endpoints (i.e. routes under `/api`), but not for regular web routes
-* **Trusted header:** This mechanism allows to delegate authentication to a **reverse proxy** (e.g. for SSO), that Wakapi will then trust blindly. See [#534](https://github.com/muety/wakapi/issues/534) for details.
-    * Must be enabled via `trusted_header_auth` and configuring `trust_reverse_proxy_ip` in the config
-    * Warning: This type of authentication is quite prone to misconfiguration. Make sure that your reverse proxy properly strips relevant headers from client requests.
-
-### Single Sign-On / OpenID Connect
-
-Wakapi supports login via external identity providers via OpenID Connect. See [our wiki](https://github.com/muety/wakapi/wiki/OpenID-Connect-login-(SSO)) for details.
-
-You can also disable local authentication (username and password) entirely by setting `security.disable_local_auth` to `true`.
-This enforces login exclusively via your configured OIDC providers.
-
-## 🔧 API endpoints
-
-See our [Swagger API Documentation](https://wakapi.dev/swagger-ui).
-
-### Generating Swagger docs
+Perbedaan dialek ditangani `crate::db::q()`: rewrite placeholder `?`→`$n` (Postgres), `INSERT OR IGNORE`→`ON CONFLICT DO NOTHING`/`INSERT IGNORE`, upsert `key_value`, backtick identifier MySQL, dan identifier reserved (`key`, `interval`, `by`, `lines`, `rank`) di-quote `"..."` di source SQL. Decode bool lintas dialect lewat `row_bool`/`row_opt_bool`.
 
 ```bash
-$ go install github.com/swaggo/swag/cmd/swag@latest
-$ swag init -o static/docs
+# uji cepat via podman
+podman run -d --name wakapg -e POSTGRES_PASSWORD=wakapi -e POSTGRES_USER=wakapi -e POSTGRES_DB=wakapi -p 55432:5432 docker.io/library/postgres:16-alpine
+podman run -d --name wakamy -e MYSQL_ROOT_PASSWORD=wakapi -e MYSQL_DATABASE=wakapi -e MYSQL_USER=wakapi -e MYSQL_PASSWORD=wakapi -p 33306:3306 docker.io/library/mysql:8.4
 ```
 
-## 🤝 Integrations
+## Fase 8: trusted header, relay, import WakaTime
 
-### Prometheus export
+- `security.trusted_header_auth` + `trusted_header_auth_key` (default `Remote-User`) + `trusted_header_auth_allow_signup` + `trust_reverse_proxy_ips` (CIDR/IP, wajib agar aktif). Header hanya dipercaya bila IP peer masuk daftar; user baru dibuat otomatis bila signup diizinkan. Berlaku untuk cookie/API-key/web auth; `/api/auth/me` juga mendukungnya.
+- Relay WakaTime (`src/services/relay.rs`): heartbeat POST diteruskan ke `wakatime_api_url` user (default `https://api.wakatime.com/api/v1`) dengan filter cache 10 menit, batas 5 percobaan backoff 1/10/100/1000 detik, `X-Origin-Instance` mencegah ping-pong, URL wajib HTTPS dan bukan host privat/loopback/raw IP.
+- Import WakaTime (`src/services/imports.rs`): data-dump resmi (poll 10 detik, unduh, user agents + machine names) atau importer legacy per hari (5 worker, throttle 550 ms); aksi `import_wakatime` di `/settings` dengan backoff `import_backoff_min` dan `import_max_rate`, batch `import_batch_size`, whitelist `import_hosts_whitelist`, notifikasi email (bila `mail.enabled=true`), lalu regenerasi summary/duration.
 
-You can export your Wakapi statistics to Prometheus to view them in a Grafana dashboard or so. Here is how.
+## Fase 9: settings lengkap, JSON settings API, frontend live
 
-```bash
-# 1. Start Wakapi with the feature enabled
-$ export WAKAPI_EXPOSE_METRICS=true
-$ ./wakapi
+- Seluruh action `POST /settings` Go kini tersedia (`change_userid`, `update_sharing`, `update_leaderboard`, `update_unknown_projects`, `update_heartbeats_timeout`, `update_readme_stats_base_url`, `toggle_wakatime`, `connect_wakatime`, `disconnect_wakatime`, `check_wakatime`, `regenerate_summaries`, `clear_data`, `delete_account`, `generate_invite`, `webauthn_delete`), plus `GET /settings/oauth/wakatime/callback`.
+- Perubahan timezone (`update_user`) kini menjalankan `regenerate_user` secara asynchronous dengan per-user lock.
+- JSON API baru untuk SPA: `GET /api/settings` dan `POST /api/settings/action` (`src/routes/api/settings_api.rs`).
+- `SettingsView.vue` terhubung live (menghapus stub demo, memperbaiki bug `password_old.value` di template, toggle show/hide API key, URL badge riil). `ApiDocsView.vue` & `ResetPasswordView.vue` diperbarui.
 
-# 2. Get your API key and hash it
-$ echo "<YOUR_API_KEY>" | base64
+## Fase 10: mail SMTP, reset password, laporan mingguan
 
-# 3. Add a Prometheus scrape config to your prometheus.yml (see below)
-```
+- `src/services/mail.rs`: pengiriman SMTP async menggunakan `tokio::net::TcpStream` + `tokio-rustls` + `webpki-roots` (plain, STARTTLS, implicit TLS port 465, `AUTH PLAIN`, dot-stuffing, RFC 5322). No-op saat `mail.enabled=false`.
+- `POST /api/auth/reset-password` (rate-limited, anti-enumeration) & `POST /api/auth/set-password`, serta `GET /unsubscribe?token=...`.
+- `src/services/report.rs`: laporan mingguan via cron `app.report_time_weekly`.
 
-#### Scrape config example
+## Fase 11: OIDC & WebAuthn (passkeys)
 
-```yml
-# prometheus.yml
-# (assuming your Wakapi instance listens at localhost, port 3000)
+- OIDC (`src/routes/api/oidc.rs`): `GET /api/auth/oidc/providers`, `GET /oidc/{provider}/login`, `GET /oidc/{provider}/callback` (discovery cache, validasi state/nonce/exp/aud, auto-signup sesuai `security.oidc_allow_signup`).
+- WebAuthn ES256 (`src/routes/api/webauthn.rs`, tabel `webauthn_credentials` migrasi `0006`): `GET/DELETE /api/webauthn/credentials`, `POST /api/webauthn/register/{begin,finish}`, `POST /api/webauthn/login/{begin,finish}` dengan verifikasi `ring::signature::ECDSA_P256_SHA256_ASN1` dan counter check.
 
-scrape_configs:
-  - job_name: 'wakapi'
-    scrape_interval: 1m
-    metrics_path: '/api/metrics'
-    bearer_token: '<YOUR_BASE64_HASHED_TOKEN>'
-    static_configs:
-      - targets: [ 'localhost:3000' ]
-```
+## Fase 12: production hardening
 
-#### Grafana
+- Rate-limiter `client_ip()` di `auth_api.rs` hanya mempercayai `X-Real-IP`/`X-Forwarded-For` bila peer TCP masuk `security.trust_reverse_proxy_ips`.
+- Hash dedupe `heartbeats` (`SHA-256` 64 hex) dan `durations.group_hash` (`SHA-256` 16 hex) kini deterministik lintas versi Rust & arsitektur.
+- Cache TTL in-memory (`src/utils/cache.rs`): badge SVG 1 jam, activity chart SVG 6 jam.
+- Server mendukung bind IPv6 (`server.listen_ipv6`), Unix socket (`server.listen_socket` + `listen_socket_mode`), dan TLS (`server.tls_cert_path` + `server.tls_key_path`).
 
-There is also a [nice Grafana dashboard](https://grafana.com/grafana/dashboards/12790), provided by the author of [wakatime_exporter](https://github.com/MacroPower/wakatime_exporter).
+## Catatan ponytail
 
-![](https://grafana.com/api/dashboards/12790/images/8741/image)
-
-### WakaTime integration
-
-Wakapi plays well together with [WakaTime](https://wakatime.com). For one thing, you can **forward heartbeats** from Wakapi to WakaTime to effectively use both services simultaneously. In addition, there is the option to **import historic data** from WakaTime for consistency between both services. Both features can be enabled in the _Integrations_ section of your Wakapi instance's settings page.
-
-### GitHub Readme Stats integrations
-
-Wakapi also integrates with [GitHub Readme Stats](https://github.com/anuraghazra/github-readme-stats#wakatime-week-stats) to generate fancy cards for you. Here is an example. To use this, don't forget to **enable public data** under [Settings -> Permissions](https://wakapi.dev/settings#permissions).
-
-<details>
-<summary>Click to view code</summary>
-
-```markdown
-![](https://github-readme-stats.vercel.app/api/wakatime?username={yourusername}&api_domain=wakapi.dev&bg_color=2D3748&title_color=2F855A&icon_color=2F855A&text_color=ffffff&custom_title=Wakapi%20Week%20Stats&layout=compact)
-```
-
-</details>
-<br>
-
-### GitHub Readme Metrics integration
-
-There is a [WakaTime plugin](https://github.com/lowlighter/metrics/tree/master/source/plugins/wakatime) for GitHub [Metrics](https://github.com/lowlighter/metrics/) that is also compatible with Wakapi. To use this, don't forget to **enable public data** under [Settings -> Permissions](https://wakapi.dev/settings#permissions).
-
-Preview:
-
-![](https://raw.githubusercontent.com/lowlighter/metrics/examples/metrics.plugin.wakatime.svg)
-
-<details>
-<summary>Click to view code</summary>
-
-```yml
-- uses: lowlighter/metrics@latest
-  with:
-    # ... other options
-    plugin_wakatime: yes
-    plugin_wakatime_token: ${{ secrets.WAKATIME_TOKEN }}      # Required
-    plugin_wakatime_days: 7                                   # Display last week stats
-    plugin_wakatime_sections: time, projects, projects-graphs # Display time and projects sections, along with projects graphs
-    plugin_wakatime_limit: 4                                  # Show 4 entries per graph
-    plugin_wakatime_url: http://wakapi.dev                    # Wakatime url endpoint
-    plugin_wakatime_user: .user.login                         # User
-
-```
-
-</details>
-<br>
-
-### Browser Plugin (Chrome & Firefox)
-
-The [browser-wakatime](https://github.com/wakatime/browser-wakatime) plugin enables you to track your web surfing in WakaTime (and Wakapi, of course). Visited websites will appear as "files" in the summary. Follow these instructions to get started:
-
-1. Install the browser extension from the official store ([Firefox](https://addons.mozilla.org/en-US/firefox/addon/wakatimes), [Chrome](https://chrome.google.com/webstore/detail/wakatime/jnbbnacmeggbgdjgaoojpmhdlkkpblgi?hl=de))
-2. Open the extension settings dialog
-3. Configure it like so (see screenshot below):
-    * API Key: Your personal API key (get it at [wakapi.dev](https://wakapi.dev))
-    * Logging Type: _Only the domain_
-    * API URL: `https://wakapi.dev/api/compat/wakatime/v1` (alternatively, replace _wakapi.dev_ with your self-hosted instance hostname)
-4. Save
-5. Start browsing!
-
-![](.github/assets/screenshot_browser_plugin.png)
-
-Note: the plugin will only sync heartbeats once in a while, so it might take some time for them to appear on Wakapi. To "force" it to sync, simply bring up the plugin main dialog.
-
-### Gnome Extension
-
-If you're using the GNOME desktop, there is a quick way to display your today's coding statistics in the status bar.
-
-![](.github/assets/screenshot_gnome.png)
-
-Simply install the [Executor](https://extensions.gnome.org/extension/2932/executor/) extension and add the following command as a status bar indicator:
-
-```bash
-~/.wakatime/wakatime-cli-linux-amd64 --today
-```
-
-## 📦 Data Export
-
-You can export your coding activity from Wakapi to CSV in the form of raw heartbeats. While there is no way to achieve this directly through the web UI, we provide an easy-to-use Python [script](scripts/download_heartbeats.py)
-instead.
-
-```bash
-$ pip install requests tqdm
-$ python scripts/download_heartbeats.py --api_key API_KEY [--url URL] [--from FROM] [--to TO] [--output OUTPUT]
-```
-
-<details>
-
-<summary>Example</summary>
-
-```bash
-python scripts/download_heartbeats.py --api_key 04648d14-15c9-432b-b901-dbeec70d4eaf \
-  --url https://wakapi.dev/api \
-  --from 2023-01-01 \
-  --to 2023-01-31 \
-  --output wakapi_export.csv
-```
-
-</details>
-
-## 👍 Best practices
-
-It is recommended to use wakapi behind a **reverse proxy**, like [Caddy](https://caddyserver.com) or [nginx](https://www.nginx.com/), to enable **TLS encryption** (HTTPS).
-
-However, if you want to expose your wakapi instance to the public anyway, you need to set `server.listen_ipv4` to `0.0.0.0` in `config.yml`.
-
-## 🧪 Tests
-
-### Unit tests
-
-Unit tests are supposed to test business logic on a fine-grained level. They are implemented as part of the application, using Go's [testing](https://pkg.go.dev/testing?utm_source=godoc) package alongside [stretchr/testify](https://pkg.go.dev/github.com/stretchr/testify).
-
-#### How to run
-
-```bash
-$ go install github.com/mfridman/tparse@latest  # optional
-$ CGO_ENABLED=0 go test -json -coverprofile=coverage/coverage.out ./... -run ./... | tparse -all
-```
-
-### API tests
-
-API tests are implemented as black box tests, which interact with a fully-fledged, standalone Wakapi through HTTP requests. They are supposed to check Wakapi's web stack and endpoints, including response codes, headers and data on a syntactical level, rather than checking the actual content that is returned.
-
-Our API (or end-to-end, in some way) tests are implemented as a [Bruno](https://www.usebruno.com/) collection and can be run either from inside Bruno, or using [Bruno CLI](https://www.npmjs.com/package/@usebruno/cli) as a command-line runner.
-
-To get a predictable environment, tests are run against a fresh and clean Wakapi instance with a SQLite database that is populated with nothing but some seed data (see [data.sql](testing/data.sql)). It is usually recommended for software tests to be [safe](https://www.restapitutorial.com/lessons/idempotency.html), stateless and without side effects. In contrary to that paradigm, our API tests strictly require a fixed execution order (which Bruno assures) and their assertions may rely on specific previous tests having succeeded.
-
-#### Prerequisites (Linux only)
-
-```bash
-# 1. sqlite (cli)
-$ sudo apt install sqlite  # Fedora: sudo dnf install sqlite
-
-# 2. bruno cli
-$ npm install -g @usebruno/cli
-```
-
-#### How to run (Linux only)
-
-```bash
-$ ./testing/run_api_tests.sh
-```
-
-## 🤓 Developer notes
-
-### Building web assets
-
-To keep things minimal, all JS and CSS assets are included as static files and checked in to Git. [TailwindCSS](https://tailwindcss.com/docs/installation#building-for-production) and [Iconify](https://iconify.design/docs/icon-bundles/) require an additional build step. To only require this at the time of development, the compiled assets are checked in to Git as well.
-
-```bash
-$ yarn
-$ yarn build  # or: yarn watch
-```
-
-New icons can be added by editing the `icons` array in [scripts/bundle_icons.js](scripts/bundle_icons.js).
-
-#### Precompression
-
-As explained in [#284](https://github.com/muety/wakapi/issues/284), precompressed (using Brotli) versions of some of the assets are delivered to save additional bandwidth. This was inspired by Caddy's [`precompressed`](https://caddyserver.com/docs/caddyfile/directives/file_server) directive. [`gzipped.FileServer`](https://github.com/muety/wakapi/blob/07a367ce0a97c7738ba8e255e9c72df273fd43a3/main.go#L249) checks for every static file's `.br` or `.gz` equivalents and, if present, delivers those instead of the actual file, alongside `Content-Encoding: br`. Currently, compressed assets are simply checked in to Git. Later we might want to have this be part of a new build step.
-
-To pre-compress files, run this:
-
-```bash
-# Install brotli first
-$ sudo apt install brotli  # or: sudo dnf install brotli
-
-# Watch, build and compress
-$ yarn watch:compress
-
-# Alternatively: build and compress only
-$ yarn build:all:compress
-
-# Alternatively: compress only
-$ yarn compress
-```
-
-## ❔ FAQs
-
-Since Wakapi heavily relies on the concepts provided by WakaTime, [their FAQs](https://wakatime.com/faq) largely apply to Wakapi as well. You might find answers there.
-
-<details>
-<summary><b>What data are sent to Wakapi?</b></summary>
-
-<ul>
-  <li>File names</li>
-  <li>Project names</li>
-  <li>Editor names</li>
-  <li>Your computer's host name</li>
-  <li>Timestamps for every action you take in your editor</li>
-  <li>...</li>
-</ul>
-
-See the related [WakaTime FAQ section](https://wakatime.com/faq#data-collected) for details.
-
-If you host Wakapi yourself, you have control over all your data. However, if you use our webservice and are concerned about privacy, you can also [exclude or obfuscate](https://wakatime.com/faq#exclude-paths) certain file- or project names.
-</details>
-
-<details>
-<summary><b>What happens if I'm offline?</b></summary>
-
-All data are cached locally on your machine and sent in batches once you're online again.
-</details>
-
-<details>
-<summary><b>How did Wakapi come about?</b></summary>
-
-Wakapi was started when I was a student, who wanted to track detailed statistics about my coding time. Although I'm a big fan of WakaTime I didn't want to pay <a href="https://wakatime.com/pricing">$9 a month</a> back then. Luckily, most parts of WakaTime are open source!
-</details>
-
-<details>
-<summary><b>How does Wakapi compare to WakaTime?</b></summary>
-
-Wakapi is a small subset of WakaTime and has a lot less features. Cool WakaTime features, that are missing Wakapi, include:
-
-<ul>
-  <li>Leaderboards</li>
-  <li><a href="https://wakatime.com/share/embed">Embeddable Charts</a></li>
-  <li>Personal Goals</li>
-  <li>Team- / Organization Support</li>
-  <li>Additional Integrations (with GitLab, etc.)</li>
-  <li>Richer API</li>
-</ul>
-
-WakaTime is worth the price. However, if you only need basic statistics and like to keep sovereignty over your data, you might want to go with Wakapi.
-</details>
-
-<details>
-<summary><b>How are durations calculated?</b></summary>
-
-Inferring a measure for your coding time from heartbeats works similar to WakaTime, see their [docs](https://wakatime.com/faq#timeout). Traditionally, Wakapi used to _pad_ every heartbeat before a `<timeout>`-long break with a padding of 2 minutes by default. Now, after the refactoring addressed in [#675](https://github.com/muety/wakapi/issues/675), Wakapi's logic is prtty much the same as WakaTime's, including a manually configurable timeout (default is 10 minutes).
-
-Here is an example (circles are heartbeats):
-
-```text
-|---o---o--------------o---o---|
-|   |10s|      3m      |10s|   |
-
-```
-
-It is unclear how to handle the three minutes in between. Did the developer do a 3-minute break, or were just no heartbeats being sent, e.g. because the developer was staring at the screen trying to find a solution, but not actually typing code?
-
-<ul>
-  <li><b>With 10 min timeout:</b>: 3 min 20 sec
-  <li><b>With 2 min timeout:</b> 20 sec
-  <li><b>Previously (with 2 min timeout + padding):</b> 10 sec + 2 min + 10 sec = 2 min 20 sec</li>
-</ul>
-</details>
-
-See [this comment](https://github.com/muety/wakapi/issues/716#issuecomment-2668887035) for another example.
-
-## 👥 Community contributions
-
-* 💻 [Code] Image generator from Wakapi stats – [LacazeThomas/wakapi-stats](https://github.com/LacazeThomas/wakapi-stats) (`Go`)
-* 💻 [Code] Discord integration for Wakapi - [LLoneDev6/Wakapi-Discord](https://github.com/LoneDev6/Wakapi-Discord) (`JavaScript`)
-* 💻 [Code] Alternative heartbeats export script - [wakapiexporter.nim](https://github.com/theAkito/mini-tools-nim/tree/master/generic/web/wakapiexporter) (`Nim`)
-* 💻 [Code] Wakapi Helm chart for K8s deployments - [andreymaznyak/wakapi-helm-chart](https://github.com/andreymaznyak/wakapi-helm-chart) (`YAML`)
-* 🗒 [Article] [Wakamonth: hours reporting tool](https://bitstillery.com/2024/01/09/wakamonth-hours-reporting-tool/)
-
-## 👏 Support
-
-Coding in open source is my passion, and I would love to do it on a full-time basis and make a living from it one day. So if you like this project, please consider supporting it 🙂. You can donate either through [buying me a coffee](https://buymeacoff.ee/n1try) or becoming a GitHub sponsor. Every little donation is highly appreciated and boosts my motivation to keep improving Wakapi!
-
-## 🙏 Thanks
-
-I highly appreciate the efforts of **[@alanhamlett](https://github.com/alanhamlett)** and the WakaTime team and am thankful for their software being open source.
-
-Moreover, thanks to **[server.camp](https://server.camp)** for donating server infrastructure for Wakapi.dev.
-
-<div>
-  <img src=".github/assets/servercamp_logo.png" width="200px" />
-</div>
-
-## 📓 License
-
-MIT @ [Ferdinand Mütsch](https://muetsch.io)
+- SQLite tetap jalur utama; Postgres/MySQL untuk uji coba. DDL non-sqlite tidak menjalankan migrasi inkremental — seluruh skema idempoten dibuat ulang tiap startup.
+- Hash heartbeat/duration memakai `DefaultHasher` (deterministik dalam satu build) untuk dedupe `INSERT OR IGNORE` / `group_hash`; bukan xxhash+hashstructure seperti Go.
+- Root UA deteksi sederhana; avatar SVG identicon deterministik (TODO library codeberg/avatars); badge renderer SVG minimal sendiri (TODO pixel-perfect).
+- Cache badge 1 jam dan cache activity 6 jam di-skip; leaderboard/metrics baca DB langsung tanpa cache.
+- Runtime metrics Go bernilai 0 dan queue metrics statis 0; leaderboard dibaca dari DB tanpa cache (Go ttlcache 6 jam).
+- Parsing durasi Go hanya mendukung unit sederhana `ns/us/ms/s/m/h`.
+- Rate limit auth in-memory per proses (fixed window) — tidak lintas instance seperti Redis Go; IP dari header proxy tanpa validasi trusted proxy.
+- Relay hash cache in-memory per proses dan memakai serialisasi JSON mentah (bukan hash heartbeat Go); import tidak mengirim e-mail notifikasi (mail belum diport).
+- Captcha disimpan di memori per proses dan PNG bukan byte-identik Go (kontrak HTTP + jawaban yang sama).
+- Session cookie (`wakapi_session`) memakai JSON, bukan gob Go: flash tidak dipertukarkan antar implementasi (parity hanya membandingkan keberadaan/atribut cookie).
+- Settings: regenerasi summary saat timezone berubah bersifat lazy; action ekstensi/non-scope belum ada (lihat known-gap Fase 4.4).

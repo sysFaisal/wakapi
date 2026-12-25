@@ -1,0 +1,33 @@
+server:
+  listen_ipv4: 127.0.0.1
+  port: 3000
+  base_path: /
+db:
+  name: wakapi_db.db
+  dialect: sqlite3
+  max_conn: 10
+app:
+  heartbeat_max_age: '168h'
+  custom_languages:
+    vue: Vue
+    jsx: JSX
+    tsx: TSX
+    cjs: JavaScript
+    ipynb: Python
+    svelte: Svelte
+    astro: Astro
+  canonical_language_names:
+    'java': 'Java'
+    'ini': 'INI'
+    'xml': 'XML'
+    'jsx': 'JSX'
+    'tsx': 'TSX'
+    'php': 'PHP'
+    'yaml': 'YAML'
+    'toml': 'TOML'
+    'sql': 'SQL'
+    'css': 'CSS'
+    'scss': 'SCSS'
+    'jsp': 'JSP'
+    'svg': 'SVG'
+    'csv': 'CSV'
