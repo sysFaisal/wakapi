@@ -161,6 +161,7 @@ async fn main() {
                     .expect("failed to record migration");
                 tracing::info!("applied migration {version}");
             }
+            ensure_sqlite_compat_columns(&pool).await;
         }
         wakapi_rs::db::Dialect::Postgres | wakapi_rs::db::Dialect::Mysql => {
             // Full idempotent schema DDL per dialect.
@@ -289,6 +290,55 @@ async fn main() {
             tracing::error!("server task exited with error: {}", e);
         }
     }
+}
+
+async fn ensure_sqlite_compat_columns(pool: &sqlx::AnyPool) {
+    let checks: &[(&str, &str, &str)] = &[
+        ("users", "wakatime_access_token", "TEXT"),
+        ("users", "wakatime_refresh_token", "TEXT"),
+        ("heartbeats", "cursorpos", "INTEGER"),
+        ("heartbeats", "ai_prompt_length", "INTEGER"),
+        ("heartbeats", "ai_cached_input_tokens", "INTEGER"),
+        ("webauthn_credentials", "credential_id", "TEXT"),
+        ("webauthn_credentials", "sign_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("webauthn_credentials", "aaguid", "TEXT DEFAULT ''"),
+    ];
+    for (table, col, col_def) in checks {
+        let sql_check = format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{col}'");
+        let exists: i64 = wakapi_rs::db::query_scalar(sql_check)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+        if exists == 0 {
+            let alter = format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}");
+            if let Err(e) = wakapi_rs::db::query(alter).execute(pool).await {
+                tracing::warn!("failed adding compat column {table}.{col}: {e}");
+            } else {
+                tracing::info!("added compat column {table}.{col}");
+            }
+        }
+    }
+    // Copy legacy Go GORM column names when present and new column is empty.
+    for (legacy, modern) in [("cursor_pos", "cursorpos"), ("a_iprompt_length", "ai_prompt_length")] {
+        let has_legacy: i64 = wakapi_rs::db::query_scalar(format!(
+            "SELECT COUNT(*) FROM pragma_table_info('heartbeats') WHERE name = '{legacy}'"
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if has_legacy > 0 {
+            let _ = wakapi_rs::db::query(format!(
+                "UPDATE heartbeats SET {modern} = {legacy} WHERE {modern} IS NULL AND {legacy} IS NOT NULL"
+            ))
+            .execute(pool)
+            .await;
+        }
+    }
+    let _ = wakapi_rs::db::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_webauthn_cred_id ON webauthn_credentials(credential_id)",
+    )
+    .execute(pool)
+    .await;
 }
 
 fn load_tls_acceptor(

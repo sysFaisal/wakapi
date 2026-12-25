@@ -145,3 +145,34 @@ pub fn row_opt_bool(row: &sqlx::any::AnyRow, col: &str) -> Result<Option<bool>, 
         Ok(opt.map(|v| v != 0))
     })
 }
+
+/// Decode an optional epoch-ms timestamp that may be stored as an integer or
+/// as a Go GORM datetime string (e.g. "2026-08-15 13:21:26.9+00:00").
+pub fn row_opt_ts_ms(row: &sqlx::any::AnyRow, col: &str) -> Result<Option<i64>, sqlx::Error> {
+    if let Ok(v) = row.try_get::<Option<i64>, _>(col) {
+        return Ok(v);
+    }
+    if let Ok(Some(s)) = row.try_get::<Option<String>, _>(col) {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if let Ok(n) = trimmed.parse::<i64>() {
+            return Ok(Some(n));
+        }
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+            return Ok(Some(dt.timestamp_millis()));
+        }
+        let normalized = trimmed.replacen(' ', "T", 1);
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&normalized) {
+            return Ok(Some(dt.timestamp_millis()));
+        }
+        for fmt in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+            if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
+                return Ok(Some(naive.and_utc().timestamp_millis()));
+            }
+        }
+        return Ok(None);
+    }
+    Ok(None)
+}
