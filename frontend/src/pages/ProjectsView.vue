@@ -26,17 +26,21 @@ async function loadLive() {
   error.value = ''
   try {
     const [from, to] = periodRange(90, utcTodayISO())
-    const [projRes, sumRes] = await Promise.all([
-      api.projects(),
-      api.summary({ from, to }),
-    ])
-    if (projRes.status === 401 || sumRes.status === 401) {
+    // Run sequentially to avoid concurrent heavy SQLite scans on low-I/O hosts.
+    const projRes = await api.projects()
+    if (projRes.status === 401) {
       auth.clearLocal()
       router.replace({ path: '/login', query: { next: '/projects' } })
       return
     }
     if (!projRes.ok) {
       error.value = projRes.body?.error || `Failed to load projects (HTTP ${projRes.status}).`
+      return
+    }
+    const sumRes = await api.summary({ from, to })
+    if (sumRes.status === 401) {
+      auth.clearLocal()
+      router.replace({ path: '/login', query: { next: '/projects' } })
       return
     }
     const map = new Map()

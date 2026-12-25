@@ -235,17 +235,21 @@ async function loadPeriod(d) {
   error.value = ''
   todayISO.value = utcTodayISO()
   try {
-    const [cur, prev] = await Promise.all([
-      api.summary(intervalParams(d)),
-      api.summary(prevIntervalParams(d)),
-    ])
-    if (cur.status === 401 || prev.status === 401) {
+    // Run sequentially to avoid concurrent heavy SQLite scans on low-I/O hosts.
+    const cur = await api.summary(intervalParams(d))
+    if (cur.status === 401) {
       auth.clearLocal()
       router.replace({ path: '/login', query: { next: '/' } })
       return
     }
     if (!cur.ok) {
       error.value = cur.body?.error || `Failed to load summary (HTTP ${cur.status}).`
+      return
+    }
+    const prev = await api.summary(prevIntervalParams(d))
+    if (prev.status === 401) {
+      auth.clearLocal()
+      router.replace({ path: '/login', query: { next: '/' } })
       return
     }
     curSummary.value = cur.body || {}

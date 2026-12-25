@@ -59,8 +59,8 @@ async fn main() {
                     "PRAGMA busy_timeout=15000;\
                      PRAGMA synchronous=NORMAL;\
                      PRAGMA temp_store=MEMORY;\
-                     PRAGMA cache_size=-64000;\
-                     PRAGMA mmap_size=268435456;",
+                     PRAGMA cache_size=-16000;\
+                     PRAGMA mmap_size=0;",
                 )
                 .await?;
                 Ok(())
@@ -318,7 +318,8 @@ async fn ensure_sqlite_compat_columns(pool: &sqlx::AnyPool) {
             }
         }
     }
-    // Copy legacy Go GORM column names when present and new column is empty.
+    // Copy legacy Go GORM column names only when rows actually need copying,
+    // avoiding full-table UPDATE scans on every restart.
     for (legacy, modern) in [("cursor_pos", "cursorpos"), ("a_iprompt_length", "ai_prompt_length")] {
         let has_legacy: i64 = wakapi_rs::db::query_scalar(format!(
             "SELECT COUNT(*) FROM pragma_table_info('heartbeats') WHERE name = '{legacy}'"
@@ -327,11 +328,19 @@ async fn ensure_sqlite_compat_columns(pool: &sqlx::AnyPool) {
         .await
         .unwrap_or(0);
         if has_legacy > 0 {
-            let _ = wakapi_rs::db::query(format!(
-                "UPDATE heartbeats SET {modern} = {legacy} WHERE {modern} IS NULL AND {legacy} IS NOT NULL"
+            let needs_copy: i64 = wakapi_rs::db::query_scalar(format!(
+                "SELECT EXISTS(SELECT 1 FROM heartbeats WHERE {modern} IS NULL AND {legacy} IS NOT NULL LIMIT 1)"
             ))
-            .execute(pool)
-            .await;
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            if needs_copy > 0 {
+                let _ = wakapi_rs::db::query(format!(
+                    "UPDATE heartbeats SET {modern} = {legacy} WHERE {modern} IS NULL AND {legacy} IS NOT NULL"
+                ))
+                .execute(pool)
+                .await;
+            }
         }
     }
     let _ = wakapi_rs::db::query(

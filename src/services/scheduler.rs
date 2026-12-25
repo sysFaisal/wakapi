@@ -17,29 +17,27 @@ type JobFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Job = Box<dyn FnOnce() -> JobFuture + Send>;
 
 /// Serial job queue: one consumer executes enqueued jobs back to back.
-fn job_queue() -> (std::sync::mpsc::Sender<Job>, std::sync::mpsc::Receiver<Job>) {
-    std::sync::mpsc::channel()
+fn job_queue() -> (
+    tokio::sync::mpsc::UnboundedSender<Job>,
+    tokio::sync::mpsc::UnboundedReceiver<Job>,
+) {
+    tokio::sync::mpsc::unbounded_channel()
 }
 
 pub async fn schedule(state: AppState) {
-    let (tx, rx) = job_queue();
-    // Single consumer: executes job futures one at a time. Each job runs in
-    // its own tokio task so a panic or stuck job cannot kill the consumer.
+    let (tx, mut rx) = job_queue();
+    // Single consumer: executes job futures one at a time without blocking a
+    // tokio worker thread.
     tokio::spawn(async move {
-        loop {
-            match rx.recv() {
-                Ok(job) => {
-                    let handle = tokio::spawn(async move { job().await });
-                    if let Err(e) = handle.await {
-                        tracing::error!("scheduled job panicked: {e}");
-                    }
-                }
-                Err(_) => return, // sender dropped: server shutting down
+        while let Some(job) = rx.recv().await {
+            let handle = tokio::spawn(async move { job().await });
+            if let Err(e) = handle.await {
+                tracing::error!("scheduled job panicked: {e}");
             }
         }
     });
 
-    let enqueue = |tx: &std::sync::mpsc::Sender<Job>, job: Job| {
+    let enqueue = |tx: &tokio::sync::mpsc::UnboundedSender<Job>, job: Job| {
         let _ = tx.send(job);
     };
 
