@@ -95,7 +95,6 @@ defineExpose({ closeDrawer })
 <template>
   <a class="absolute -left-[9999px] top-0 z-[100] rounded-b-xl border border-[#2E2E2E] bg-[#121212] px-4 py-3 text-sm font-semibold focus:left-[14px]" href="#/">Skip to content</a>
   <h1 class="sr-only">Wakapi activity overview</h1>
-  <button ref="menuBtn" class="sticky top-0 z-[60] hidden h-[52px] w-full items-center gap-2 border-0 border-b border-[#262626] bg-[#0A0A0A] px-4 text-left font-sans text-sm font-semibold cursor-pointer max-[767px]:flex" id="menuBtn" type="button" aria-controls="sidebar" aria-expanded="false" @click="openDrawer()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
   <div class="fixed inset-0 z-[70] bg-[rgba(20,20,18,.38)]" id="scrim" v-show="drawerOpen" @click="closeDrawer()"></div>
   <div class="m-0 flex min-h-screen bg-[#0A0A0A]">
   <aside :class="['sticky top-0 flex h-screen max-h-screen w-[232px] flex-[0_0_232px] flex-col overflow-y-auto overflow-x-visible border-r border-[#262626] bg-[#0A0A0A] p-[18px_12px_12px] max-[767px]:fixed max-[767px]:inset-y-0 max-[767px]:left-0 max-[767px]:z-[80] max-[767px]:h-auto max-[767px]:max-h-none max-[767px]:w-[272px] max-[767px]:-translate-x-[105%] max-[767px]:transition-transform max-[767px]:duration-150 max-[767px]:shadow-[0_20px_50px_rgba(20,20,18,.25)]', drawerOpen ? 'drawer-open' : '']" id="sidebar" ref="sidebar" aria-label="Wakapi navigation">
@@ -164,8 +163,10 @@ defineExpose({ closeDrawer })
     </div>
   </aside>
   <main class="min-w-0 flex-1 px-[22px] pb-5 pt-0 max-[767px]:px-3 max-[767px]:pb-[18px] [@media(min-width:768px)_and_(max-width:1179px)]:px-5 [@media(min-width:768px)_and_(max-width:1179px)]:pb-[22px]" id="overview" tabindex="-1" aria-label="Wakapi activity overview">
-    <nav class="sticky top-0 z-40 flex h-[54px] items-center border-b border-[#262626] bg-[#0A0A0A] max-[767px]:top-[52px] max-[767px]:h-[50px]" aria-label="Page title">
-      <span id="crumb-current" class="text-[14px] font-semibold text-white" aria-current="page">{{ crumb }}</span>
+    <nav class="sticky top-0 z-40 flex h-[54px] items-center gap-3 border-b border-[#262626] bg-[#0A0A0A] max-[767px]:h-[52px]" aria-label="Page title">
+      <button ref="menuBtn" class="hidden shrink-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 font-sans text-[13.5px] font-medium text-[#C9C9C9] transition-colors duration-[120ms] hover:text-white max-[767px]:inline-flex" id="menuBtn" type="button" aria-controls="sidebar" aria-expanded="false" @click="openDrawer()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+      <span class="hidden h-4 w-px shrink-0 bg-[#2E2E2E] max-[767px]:inline-block" aria-hidden="true"></span>
+      <span id="crumb-current" class="truncate text-[14px] font-semibold text-white" aria-current="page">{{ crumb }}</span>
     </nav>
     <slot></slot>
   </main>
