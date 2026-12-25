@@ -23,8 +23,8 @@ from urllib.parse import urlencode
 
 RS = Path(__file__).resolve().parents[1]  # Rust repo root
 WORK = Path("/tmp/opencode/wakapi-parity")
-# Go upstream source: override with WAKAPI_GO_DIR or extract from git branch `master`.
-GO_BRANCH = os.environ.get("WAKAPI_GO_BRANCH", "master")
+# Go upstream source: override with WAKAPI_GO_DIR or extract from git branch `upstream`.
+GO_BRANCH = os.environ.get("WAKAPI_GO_BRANCH", "upstream")
 ROOT = Path(os.environ.get("WAKAPI_GO_DIR", str(WORK / "wakapi-go-src")))
 PORT = int(os.environ.get("PORT", "3002"))
 BASE = f"http://127.0.0.1:{PORT}"

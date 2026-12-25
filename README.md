@@ -2,7 +2,7 @@
 
 A **Rust** port of [Wakapi](https://github.com/muety/wakapi) (fork rewritten from Go to Rust) built with **Axum + SQLx + Tokio**, paired with a **Vue 3** SPA frontend, WakaTime API compatibility, multi-database support, and automatic editor/language detection for AI coding agents.
 
-> This repository is a **fork** and Rust port of upstream **Wakapi** (Go). The original upstream Go source is preserved on the `master` branch, while the Rust port lives on the `porting` branch.
+> This repository is a **fork** and Rust port of upstream **Wakapi** (Go). The Rust port lives on the `master` branch, while the original upstream Go source is preserved on the `upstream` branch.
 
 ## Key Features
 
@@ -187,14 +187,14 @@ cargo test
 # End-to-end smoke test (temporary SQLite DB + curl)
 ./scripts/smoke.sh
 
-# Parity test against upstream Go Wakapi (extracts the master branch; requires Go toolchain)
+# Parity test against upstream Go Wakapi (extracts the upstream branch; requires Go toolchain)
 python3 scripts/parity.py
 ```
 
 Override the Go source used for parity tests if needed:
 
 ```bash
-WAKAPI_GO_BRANCH=master python3 scripts/parity.py
+WAKAPI_GO_BRANCH=upstream python3 scripts/parity.py
 # or
 WAKAPI_GO_DIR=/path/to/wakapi-go python3 scripts/parity.py
 ```
