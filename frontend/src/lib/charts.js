@@ -27,12 +27,6 @@ export function inRange(ev,[a,b]){const day=ev.startedAt.slice(0,10);return day>
 export function sumMin(list){return list.reduce((a,e)=>a+e.minutes,0);}
 export function group(list,key){const m=new Map();for(const e of list){const k=e[key];m.set(k,(m.get(k)||0)+e.minutes);}return [...m.entries()].sort((a,b)=>b[1]-a[1]);}
 export function groupCount(list,key){const m=new Map();for(const e of list){const k=e[key];m.set(k,(m.get(e[key])||0)+1);}return [...m.entries()].sort((a,b)=>b[1]-a[1]);}
-export function deltaHtml(cur,prev){
-  const pct=prev>0?((cur-prev)/prev*100):(cur>0?100:0);
-  const sign=pct>=0?"+":"";
-  const cls=pct>=0?"font-semibold tabular-nums text-white underline decoration-white/40 underline-offset-4":"font-semibold tabular-nums text-[#9A9A9A]";
-  return `<span class="${cls}">${sign}${pct.toFixed(1)}%</span> <span>vs previous period (${fmtMin(prev)})</span>`;
-}
 export function caption(days, todayISO){
   if(days===1)return `Today · ${humanDay(todayISO)}`;
   const [a,b]=periodRange(days, todayISO);
@@ -56,45 +50,39 @@ export function pagerHtml(card,total){
   const p=Math.min(PAGE_STATE[card]||0,pages-1);
   const from=total===0?0:p*size+1, to=Math.min(total,(p+1)*size);
   const chev=d=>`<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
-  return `<div class="mt-2 mb-[14px] flex items-center justify-between gap-3 rounded-full border border-[#262626] bg-[#141414] py-[5px] pl-[14px] pr-[6px]"><span class="whitespace-nowrap font-mono text-[10.5px] uppercase tracking-[.07em] text-[#9A9A9A]">Top <b class="font-semibold text-white">${from}–${to}</b> of ${total}</span><span class="flex gap-1.5"><button type="button" class="grid h-7 w-7 place-items-center rounded-full border border-[#2E2E2E] bg-[#121212] p-0 text-white transition-opacity duration-[120ms] hover:border-white disabled:cursor-default disabled:opacity-[.32]" data-pager="${card}" data-dir="-1" aria-label="Previous ${card} page" ${p<=0?"disabled":""}>${chev("M14.5 5.5L8 12l6.5 6.5")}</button><button type="button" class="grid h-7 w-7 place-items-center rounded-full border border-[#2E2E2E] bg-[#121212] p-0 text-white transition-opacity duration-[120ms] hover:border-white disabled:cursor-default disabled:opacity-[.32]" data-pager="${card}" data-dir="1" aria-label="Next ${card} page" ${p>=pages-1?"disabled":""}>${chev("M9.5 5.5L16 12l-6.5 6.5")}</button></span></div>`;
+  return `<div class="mt-3 flex items-center justify-between gap-3 rounded-full border border-[#262626] bg-[#141414] py-[5px] pl-[14px] pr-[6px]"><span class="whitespace-nowrap font-mono text-[10.5px] uppercase tracking-[.07em] text-[#9A9A9A]">Top <b class="font-semibold text-white">${from}–${to}</b> of ${total}</span><span class="flex gap-1.5"><button type="button" class="grid h-7 w-7 place-items-center rounded-full border border-[#2E2E2E] bg-[#121212] p-0 text-white transition-opacity duration-[120ms] hover:border-white disabled:cursor-default disabled:opacity-[.32]" data-pager="${card}" data-dir="-1" aria-label="Previous ${card} page" ${p<=0?"disabled":""}>${chev("M14.5 5.5L8 12l6.5 6.5")}</button><button type="button" class="grid h-7 w-7 place-items-center rounded-full border border-[#2E2E2E] bg-[#121212] p-0 text-white transition-opacity duration-[120ms] hover:border-white disabled:cursor-default disabled:opacity-[.32]" data-pager="${card}" data-dir="1" aria-label="Next ${card} page" ${p>=pages-1?"disabled":""}>${chev("M9.5 5.5L16 12l-6.5 6.5")}</button></span></div>`;
 }
 
 const LANG_GREYS=["#FFFFFF","#A8A8A3","#6B6B6B","#3A3A3A","#1E1E1E"];
 const ED_GREYS=["#FFFFFF","#9A9A9A","#5A5A5A","#2E2E2E"];
 
-/* Projects card: full-width treemap. rows: [[name, minutes], ...] */
+/* Projects card: responsive non-overlapping monochrome hero + ranked list. */
 export function projectsMapSvg(rows,total){
-  if(!rows||!rows.length)return `<div class="flex h-[176px] items-center justify-center rounded-[10px] border border-dashed border-[#2E2E2E] text-xs text-[#9A9A9A]">No project activity in this period.</div>`;
-  const W=460,H=176,gap=6;
-  const heroW=rows.length?Math.round(W*(rows[0][1]/(rows.reduce((a,r)=>a+r[1],0)||1))*0.95):W;
-  const rect=(x,y,w,h,i,fill)=>{
-    const [n,m]=rows[i]; const pct=fmtPct(total?m/total*100:0);
-    const lightText=i<=2;
-    const fg=lightText?"#0A0A0A":"#FFFFFF", sub=lightText?"#3A3A3A":"#C9C8C3";
-    const showVal=w>118&&h>44;
-    return `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${fill}"/>
-      <text x="${x+10}" y="${y+17}" font-size="11.5" font-weight="600" fill="${fg}" font-family="Inter">${esc(n)}</text>
-      ${showVal?`<text x="${x+10}" y="${y+32}" font-size="10" fill="${sub}" font-family="Inter">${fmtMin(m)} · ${pct}</text>`:""}
-      ${i===0?`<text x="${x+10}" y="${y+h-12}" font-size="19" font-weight="600" fill="#0A0A0A" font-family="Inter Tight">${pct}</text>`:""}
-      <rect class="hot" x="${x}" y="${y}" width="${w}" height="${h}" fill="transparent" tabindex="0" data-tip="${esc(n+": "+fmtMin(m)+", "+pct)}" aria-label="${esc(n)}: ${fmtMin(m)}" role="button"/></g>`;
-  };
-  const fills=["#FFFFFF","#A8A8A3","#6B6B6B","#3A3A3A","#1E1E1E","#141414"];
-  const topH=Math.round(H*0.62), stripY=topH+gap, stripH=H-stripY;
-  const restW=W-heroW-gap;
-  const r1H=rows[1]?Math.round(topH*(rows[1][1]/((rows[1][1]+(rows[2]?rows[2][1]:0))||1))):0;
-  let map=`<svg class="block h-auto w-full" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="presentation" aria-hidden="true">`;
-  if(rows[0])map+=rect(0,0,heroW,topH,0,fills[0]);
-  if(rows[1]) map+=rect(heroW+gap,0,restW,r1H,1,fills[1]);
-  if(rows[2]) map+=rect(heroW+gap,r1H+gap,restW,topH-r1H-gap,2,fills[2]);
-  const rem=[3,4,5].filter(i=>rows[i]), remTot=rem.reduce((a,i)=>a+rows[i][1],0)||1;
-  let sx=0;
-  rem.forEach((i,k)=>{
-    const w=k<2?Math.round(W*(rows[i][1]/remTot)*0.92):W-sx;
-    if(w>10) map+=rect(sx,stripY,w,stripH,i,fills[i]);
-    sx+=w+gap;
-  });
-  map+="</svg>";
-  return `<div class="w-full [&>svg]:block [&>svg]:h-auto [&>svg]:w-full">${map}</div>`;
+  if(!rows||!rows.length)return `<div class="flex h-[140px] items-center justify-center rounded-[10px] border border-dashed border-[#2E2E2E] text-xs text-[#9A9A9A]">No project activity in this period.</div>`;
+  const [heroName, heroMin] = rows[0];
+  const heroPct = fmtPct(total ? heroMin / total * 100 : 0);
+  const hero = `<div class="flex min-h-[108px] flex-col justify-between rounded-[10px] bg-white p-3.5 text-[#0A0A0A]" tabindex="0" data-tip="${esc(heroName + ': ' + fmtMin(heroMin) + ', ' + heroPct)}">
+    <div class="min-w-0">
+      <div class="truncate text-[13.5px] font-semibold leading-snug">${esc(heroName)}</div>
+      <div class="mt-0.5 text-[11px] font-medium text-[#3A3A3A] tabular-nums">${fmtMin(heroMin)}</div>
+    </div>
+    <div class="mt-3 font-disp text-[22px] font-semibold leading-none tracking-[-.02em] tabular-nums">${heroPct}</div>
+  </div>`;
+  const rest = rows.slice(1);
+  if (!rest.length) return hero;
+  const maxRest = Math.max(1, ...rest.map(r => r[1]));
+  const list = rest.map(([n, m], i) => {
+    const fill = LANG_GREYS[(i + 1) % LANG_GREYS.length] || '#2E2E2E';
+    const pct = fmtPct(total ? m / total * 100 : 0);
+    const bw = Math.max(3, (m / maxRest) * 100).toFixed(1);
+    return `<div class="flex items-center gap-3 py-[7px] [&:not(:first-child)]:border-t [&:not(:first-child)]:border-[#1F1F1F]" tabindex="0" data-tip="${esc(n + ': ' + fmtMin(m) + ', ' + pct)}">
+      <span class="min-w-0 w-[38%] truncate text-[12.5px] font-medium text-white">${esc(n)}</span>
+      <span class="relative h-[8px] flex-1 overflow-hidden rounded-full bg-[#1C1C1C]"><span class="absolute inset-y-0 left-0 rounded-full" style="width:${bw}%;background:${fill === '#1E1E1E' ? '#5A5A5A' : fill}"></span></span>
+      <span class="shrink-0 whitespace-nowrap text-right text-[11.5px] font-semibold tabular-nums text-white">${fmtMin(m)}</span>
+      <span class="w-[46px] shrink-0 whitespace-nowrap text-right text-[11px] tabular-nums text-[#9A9A9A]">${pct}</span>
+    </div>`;
+  }).join('');
+  return `<div class="flex flex-col gap-3">${hero}<div>${list}</div></div>`;
 }
 
 /* Languages donut */
@@ -110,59 +98,38 @@ export function donutSvg(rows,total){
 }
 export const langGreys=()=>LANG_GREYS;
 
-/* Editors/OS treemap */
-export function treemapSvg(rows,total,W,H,gap){
+/* Editors / OS card: responsive non-overlapping monochrome hero + ranked list. */
+export function treemapSvg(rows,total){
   if(!rows||!rows.length)return `<div class="flex h-[118px] items-center justify-center rounded-[10px] border border-dashed border-[#2E2E2E] text-xs text-[#9A9A9A]">No activity in this period.</div>`;
-  const totalM=rows.reduce((a,r)=>a+r[1],0)||1;
-  const heroW=rows.length===1?W:Math.max(56,Math.round(W*(rows[0][1]/totalM)*0.9));
-  const pct=i=>fmtPct(total?rows[i][1]/total*100:0);
-  const hero=`<g><rect x="0" y="0" width="${heroW}" height="${H}" rx="10" fill="${LANG_GREYS[0]||ED_GREYS[0]}"/>
-    <text x="12" y="24" font-size="13" font-weight="600" fill="#0A0A0A" font-family="Inter">${esc(rows[0][0])}</text>
-    <text x="12" y="40" font-size="9.5" fill="#3A3A3A" font-family="Inter">${fmtMin(rows[0][1])}</text>
-    <text x="12" y="${H-12}" font-size="20" font-weight="600" fill="#0A0A0A" font-family="Inter Tight">${pct(0)}</text>
-    <rect class="hot" x="0" y="0" width="${heroW}" height="${H}" fill="transparent" tabindex="0" data-tip="${esc(rows[0][0]+": "+fmtMin(rows[0][1])+", "+pct(0))}" aria-label="${esc(rows[0][0])}: ${fmtMin(rows[0][1])}" role="button"/></g>`;
-  const rest=rows.slice(1);
-  if(!rest.length)return `<svg class="block h-auto w-full" viewBox="0 0 ${W} ${H}" role="presentation" aria-hidden="true">${hero}</svg>`;
-  const restW=W-heroW-gap, restTotal=rest.reduce((a,r)=>a+r[1],0)||1;
-  const rowH=H/rest.length, x0=heroW+gap;
-  const tiles=rest.map(([n,m],i)=>{
-    const y=i*rowH, h=rowH-5, midY=y+h/2, idx=i+1, isDark=idx>=2;
-    return `<g><rect x="${x0}" y="${y}" width="${restW}" height="${h}" rx="8" fill="${LANG_GREYS[idx]||ED_GREYS[idx]||"#2E2E2E"}"/>
-      <text x="${x0+10}" y="${midY+4}" font-size="11" font-weight="600" fill="${isDark?"#FFFFFF":"#111110"}" font-family="Inter">${esc(n)}</text>
-      <text x="${x0+restW-10}" y="${midY+4}" text-anchor="end" font-size="10" font-weight="${isDark?"400":"600"}" fill="${isDark?"#FFFFFF":"#111110"}" font-family="Inter">${fmtMin(m)}</text>
-      <rect class="hot" x="${x0}" y="${y}" width="${restW}" height="${h}" fill="transparent" tabindex="0" data-tip="${esc(n+": "+fmtMin(m)+", "+pct(idx))}" aria-label="${esc(n)}: ${fmtMin(m)}" role="button"/></g>`;
-  }).join("");
-  return `<svg class="block h-auto w-full" viewBox="0 0 ${W} ${H}" role="presentation" aria-hidden="true">${hero}${tiles}</svg>`;
+  const [heroName, heroMin] = rows[0];
+  const heroPct = fmtPct(total ? heroMin / total * 100 : 0);
+  const hero = `<div class="flex items-center justify-between gap-3 rounded-[10px] bg-white px-3.5 py-3 text-[#0A0A0A]" tabindex="0" data-tip="${esc(heroName + ': ' + fmtMin(heroMin) + ', ' + heroPct)}">
+    <div class="min-w-0">
+      <div class="truncate text-[13px] font-semibold leading-snug">${esc(heroName)}</div>
+      <div class="mt-0.5 text-[11px] font-medium text-[#3A3A3A] tabular-nums">${fmtMin(heroMin)}</div>
+    </div>
+    <div class="shrink-0 font-disp text-[20px] font-semibold leading-none tracking-[-.02em] tabular-nums">${heroPct}</div>
+  </div>`;
+  const rest = rows.slice(1);
+  if (!rest.length) return hero;
+  const maxRest = Math.max(1, ...rest.map(r => r[1]));
+  const tiles = rest.map(([n, m], i) => {
+    const pct = fmtPct(total ? m / total * 100 : 0);
+    const fill = ED_GREYS[(i + 1) % ED_GREYS.length] || '#5A5A5A';
+    const bw = Math.max(3, (m / maxRest) * 100).toFixed(1);
+    return `<div class="flex items-center gap-2.5 py-[6px] [&:not(:first-child)]:border-t [&:not(:first-child)]:border-[#1F1F1F]" tabindex="0" data-tip="${esc(n + ': ' + fmtMin(m) + ', ' + pct)}">
+      <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-white">${esc(n)}</span>
+      <span class="hidden relative h-[6px] w-16 shrink-0 overflow-hidden rounded-full bg-[#1C1C1C] sm:block"><span class="absolute inset-y-0 left-0 rounded-full" style="width:${bw}%;background:${fill === '#2E2E2E' ? '#5A5A5A' : fill}"></span></span>
+      <span class="shrink-0 whitespace-nowrap text-right text-[11.5px] font-semibold tabular-nums text-white">${fmtMin(m)}</span>
+    </div>`;
+  }).join('');
+  return `<div class="flex flex-col gap-2.5">${hero}<div>${tiles}</div></div>`;
 }
 
-/* Labels treemap: rows are [name, minutes, eventCount] */
+/* Labels card: responsive non-overlapping monochrome hero + ranked list. */
 export function labelsMapSvg(rows,total){
   if(!rows||!rows.length)return `<div class="flex h-[118px] items-center justify-center rounded-[10px] border border-dashed border-[#2E2E2E] text-xs text-[#9A9A9A]">No labels in this period.</div>`;
-  const ED=["#FFFFFF","#9A9A9A","#5A5A5A","#2E2E2E"];
-  const W=300,H=118;
-  const totalM=rows.reduce((a,r)=>a+r[1],0)||1;
-  const heroW=rows.length===1?W:Math.round(W*(rows[0][1]/totalM)*0.92);
-  const heroSub=rows[0][2]!=null?`<text x="12" y="40" font-size="9.5" fill="#3A3A3A" font-family="Inter">${rows[0][2]} events</text><text x="12" y="54" font-size="9.5" fill="#3A3A3A" font-family="Inter">${fmtMin(rows[0][1])}</text>`:`<text x="12" y="40" font-size="9.5" fill="#3A3A3A" font-family="Inter">${fmtMin(rows[0][1])}</text>`;
-  const heroTip=rows[0][2]!=null?`${rows[0][0]}: ${fmtMin(rows[0][1])}, ${rows[0][2]} events`:`${rows[0][0]}: ${fmtMin(rows[0][1])}, ${fmtPct(total?rows[0][1]/total*100:0)}`;
-  const hero=`<g><rect x="0" y="0" width="${heroW}" height="${H}" rx="10" fill="${ED[0]}"/>
-    <text x="12" y="24" font-size="13" font-weight="600" fill="#0A0A0A" font-family="Inter">${esc(rows[0][0])}</text>
-    ${heroSub}
-    <text x="12" y="${H-12}" font-size="20" font-weight="600" fill="#0A0A0A" font-family="Inter Tight">${fmtPct(total?rows[0][1]/total*100:0)}</text>
-    <rect class="hot" x="0" y="0" width="${heroW}" height="${H}" fill="transparent" tabindex="0" data-tip="${esc(heroTip)}" aria-label="${esc(rows[0][0])}: ${fmtMin(rows[0][1])}" role="button"/></g>`;
-  const rest=rows.slice(1);
-  if(!rest.length)return `<svg class="block h-auto w-full" viewBox="0 0 ${W} ${H}" role="presentation" aria-hidden="true">${hero}</svg>`;
-  const restW=W-heroW-8;
-  const rowH=H/rest.length;
-  let x=heroW+8; const tiles=rest.map(([n,m,c],i)=>{
-    const y=i*rowH, h=rowH-5;
-    const darkTile=i>=1;
-    const midY=y+h/2;
-    return `<g><rect x="${x}" y="${y}" width="${restW}" height="${h}" rx="8" fill="${ED[i+1]||"#2E2E2E"}"/>
-      <text x="${x+10}" y="${midY+4}" font-size="11" font-weight="600" fill="${darkTile?"#FFFFFF":"#111110"}" font-family="Inter">${esc(n)}</text>
-      <text x="${x+restW-10}" y="${midY+4}" text-anchor="end" font-size="10" font-weight="${darkTile?"400":"600"}" fill="${darkTile?"#FFFFFF":"#111110"}" font-family="Inter">${fmtMin(m)}</text>
-      <rect class="hot" x="${x}" y="${y}" width="${restW}" height="${h}" fill="transparent" tabindex="0" data-tip="${esc(n+": "+fmtMin(m)+", "+c+" events")}" aria-label="${esc(n)}: ${fmtMin(m)}" role="button"/></g>`;
-  }).join("");
-  return `<svg class="block h-auto w-full" viewBox="0 0 ${W} ${H}" role="presentation" aria-hidden="true">${hero}${tiles}</svg>`;
+  return treemapSvg(rows.map(([n, m]) => [n, m]), total);
 }
 
 /* Timeline */
