@@ -123,8 +123,20 @@ pub async fn badge_svg(
         color = format!("#{}", color);
     }
     let message = fmt_wakatime_duration_secs(total_secs);
-    // ponytail: no 1h badge cache (Go ttlcache); add when badge traffic is hot.
-    respond_svg(badge_util::render_bytes(&label, &message, &color))
+    let cache_key = format!("badge:{}:{}:{}:{}", user.id, full_path, label, color);
+    static BADGE_CACHE: std::sync::OnceLock<crate::utils::cache::TtlCache<String, String>> =
+        std::sync::OnceLock::new();
+    let cache = BADGE_CACHE.get_or_init(|| {
+        crate::utils::cache::TtlCache::new(std::time::Duration::from_secs(3600))
+    });
+    let svg = if let Some(cached) = cache.get(&cache_key) {
+        cached
+    } else {
+        let rendered = badge_util::render_bytes(&label, &message, &color);
+        cache.insert(cache_key, rendered.clone());
+        rendered
+    };
+    respond_svg(svg)
 }
 
 pub async fn badge_shields(

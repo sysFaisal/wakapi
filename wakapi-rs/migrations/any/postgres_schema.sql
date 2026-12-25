@@ -180,3 +180,15 @@ CREATE TABLE IF NOT EXISTS leaderboard_items (
 );
 CREATE INDEX IF NOT EXISTS idx_leaderboard_user ON leaderboard_items(user_id);
 CREATE INDEX IF NOT EXISTS idx_leaderboard_combined ON leaderboard_items("interval", "by");
+
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+    id BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    name TEXT NOT NULL,
+    credential_id TEXT NOT NULL UNIQUE,
+    public_key TEXT NOT NULL,
+    sign_count BIGINT NOT NULL DEFAULT 0,
+    aaguid TEXT DEFAULT '',
+    created_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id);

@@ -344,4 +344,8 @@ impl DurationService {
     pub async fn on_heartbeats_created(&self, user: &User) -> Result<(), AppError> {
         self.regenerate(user, true).await
     }
+
+    pub async fn delete_by_user(&self, user_id: &str) -> Result<(), AppError> {
+        self.repo.delete_by_user(user_id).await
+    }
 }

@@ -22,6 +22,14 @@ export const api = {
   logout: () => req('/api/auth/logout', { method: 'POST' }),
   me: () => req('/api/auth/me'),
   captcha: () => req('/api/auth/captcha'),
+  resetPassword: (email) =>
+    req('/api/auth/reset-password', { method: 'POST', body: JSON.stringify({ email }) }),
+  setPassword: (payload) =>
+    req('/api/auth/set-password', { method: 'POST', body: JSON.stringify(payload) }),
+  settings: () => req('/api/settings'),
+  settingsAction: (payload) =>
+    req('/api/settings/action', { method: 'POST', body: JSON.stringify(payload) }),
+  oidcProviders: () => req('/api/auth/oidc/providers'),
   summary: (params) => req('/api/summary?' + new URLSearchParams(params)),
   projects: (q = '') => req('/api/compat/wakatime/v1/users/current/projects' + (q ? `?q=${encodeURIComponent(q)}` : '')),
   leaders: (params = {}) => req('/api/compat/wakatime/v1/leaders?' + new URLSearchParams(params)),

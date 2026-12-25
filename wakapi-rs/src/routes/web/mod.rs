@@ -14,5 +14,6 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(auth::router())
         .merge(settings::router())
+        .merge(crate::routes::api::oidc::web_router())
         .merge(spa::router())
 }

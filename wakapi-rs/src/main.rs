@@ -114,12 +114,13 @@ async fn main() {
                 }
             }
 
-            const MIGRATIONS: [(&str, &str); 5] = [
+            const MIGRATIONS: [(&str, &str); 6] = [
                 ("0001", include_str!("../migrations/0001_init.sql")),
                 ("0002", include_str!("../migrations/0002_phase1_core.sql")),
                 ("0003", include_str!("../migrations/0003_durations_summaries.sql")),
                 ("0004", include_str!("../migrations/0004_diagnostics.sql")),
                 ("0005", include_str!("../migrations/0005_leaderboard_items.sql")),
+                ("0006", include_str!("../migrations/0006_webauthn_credentials.sql")),
             ];
             for (version, sql) in MIGRATIONS {
                 let applied: i64 = wakapi_rs::db::query_scalar(
@@ -193,18 +194,108 @@ async fn main() {
         ))
         .with_state(state);
 
-    let host = config.listen_ipv4();
-    let addr = format!("{}:{}", host, config.server.port);
+    // Serve over Unix socket, IPv6, or IPv4 (with optional TLS via rustls).
+    if let Some(socket_path) = config.listen_socket() {
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&socket_path);
+            let listener = tokio::net::UnixListener::bind(&socket_path)
+                .unwrap_or_else(|e| panic!("failed to bind unix socket {}: {}", socket_path, e));
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &socket_path,
+                std::fs::Permissions::from_mode(config.server.listen_socket_mode),
+            );
+            tracing::info!("listening on unix://{}", socket_path);
+            axum::serve(listener, app).await.expect("server error");
+            return;
+        }
+        #[cfg(not(unix))]
+        {
+            tracing::warn!("unix socket {} ignored on non-unix platform", socket_path);
+        }
+    }
+
+    let addr = if let Some(v6) = config.listen_ipv6() {
+        format!("[{}]:{}", v6, config.server.port)
+    } else {
+        format!("{}:{}", config.listen_ipv4(), config.server.port)
+    };
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .unwrap_or_else(|e| panic!("failed to bind {}: {}", addr, e));
-    tracing::info!("listening on http://{}", addr);
 
-    // TODO Phase 0+: IPv6, unix sockets, TLS.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await
-    .expect("server error");
+    if config.has_tls() {
+        let cert_path = config.server.tls_cert_path.as_deref().unwrap().trim();
+        let key_path = config.server.tls_key_path.as_deref().unwrap().trim();
+        let tls_acceptor = load_tls_acceptor(cert_path, key_path)
+            .unwrap_or_else(|e| panic!("failed to load TLS cert/key: {}", e));
+        tracing::info!("listening on https://{}", addr);
+        serve_tls(listener, tls_acceptor, app).await;
+    } else {
+        tracing::info!("listening on http://{}", addr);
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .expect("server error");
+    }
+}
+
+fn load_tls_acceptor(
+    cert_path: &str,
+    key_path: &str,
+) -> Result<tokio_rustls::TlsAcceptor, String> {
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    let cert_bytes = std::fs::read(cert_path).map_err(|e| format!("read cert: {e}"))?;
+    let key_bytes = std::fs::read(key_path).map_err(|e| format!("read key: {e}"))?;
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&cert_bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("parse cert pem: {e}"))?;
+    let key: PrivateKeyDer<'static> =
+        PrivateKeyDer::from_pem_slice(&key_bytes).map_err(|e| format!("parse key pem: {e}"))?;
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .map_err(|e| format!("tls server config: {e}"))?;
+    Ok(tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(cfg)))
+}
+
+async fn serve_tls(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    app: Router,
+) {
+    use axum::extract::connect_info::ConnectInfo;
+    use hyper::body::Incoming;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use tower::Service;
+
+    loop {
+        let Ok((stream, remote_addr)) = listener.accept().await else {
+            continue;
+        };
+        let acceptor = acceptor.clone();
+        let app = app.clone();
+        tokio::spawn(async move {
+            let Ok(tls_stream) = acceptor.accept(stream).await else {
+                return;
+            };
+            let io = TokioIo::new(tls_stream);
+            let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
+                let mut app = app.clone();
+                req.extensions_mut().insert(ConnectInfo(remote_addr));
+                async move { app.call(req).await }
+            });
+            let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                .serve_connection_with_upgrades(io, service)
+                .await;
+        });
+    }
 }

@@ -9,8 +9,11 @@ pub mod diagnostics;
 pub mod health;
 pub mod heartbeat;
 pub mod metrics;
+pub mod oidc;
 pub mod root;
+pub mod settings_api;
 pub mod summary;
+pub mod webauthn;
 
 use axum::Router;
 use axum::routing::{get, post};
@@ -116,5 +119,11 @@ pub fn router() -> Router<AppState> {
         .route("/metrics/", get(metrics::get_metrics))
         // JSON auth API for the Vue frontend (frontend/src/api.js)
         .merge(auth_api::router())
+        // JSON settings API for SettingsView.vue
+        .merge(settings_api::router())
+        // OIDC provider discovery API
+        .merge(oidc::api_router())
+        // WebAuthn / Passkey API
+        .merge(webauthn::router())
 }
 

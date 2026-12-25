@@ -293,3 +293,37 @@ pub async fn validate_wakatime_url(base_url: &str, state: &AppState) -> Result<(
     }
     Ok(())
 }
+
+/// Validates a WakaTime API key against `{base_url}/users/current` without
+/// following redirects (3xx counts as failure, matching Go issue #986).
+pub async fn validate_wakatime_key(api_key: &str, base_url: &str) -> bool {
+    use base64::Engine as _;
+    let base = if base_url.is_empty() {
+        WAKATIME_API_URL
+    } else {
+        base_url.trim_end_matches('/')
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(api_key)
+    );
+    let resp = match client
+        .get(format!("{base}/users/current"))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::AUTHORIZATION, auth)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    resp.status().is_success()
+}

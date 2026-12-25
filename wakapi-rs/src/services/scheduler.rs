@@ -130,6 +130,32 @@ pub async fn schedule(state: AppState) {
             )
         },
     );
+
+    // 5. Weekly email reports (only sends when mail.enabled = true).
+    if state.mail.is_enabled() && !state.config.app.report_time_weekly.trim().is_empty() {
+        let rep_state = state.clone();
+        let rep_tx = tx.clone();
+        spawn_cron(
+            "weekly reports",
+            state.config.app.report_time_weekly.clone(),
+            move || {
+                let (s, t) = (rep_state.clone(), rep_tx.clone());
+                enqueue(
+                    &t,
+                    Box::new(move || {
+                        Box::pin(async move {
+                            if let Err(e) =
+                                crate::services::report::ReportService::send_weekly_reports(&s)
+                                    .await
+                            {
+                                tracing::error!("weekly reports failed: {}", e);
+                            }
+                        }) as JobFuture
+                    }),
+                )
+            },
+        );
+    }
 }
 
 /// Spawns a tokio task for `name` firing on `expr`; at each tick `fire`

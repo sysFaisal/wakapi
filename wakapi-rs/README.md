@@ -1,6 +1,6 @@
-# wakapi-rs (Fase 4)
+# wakapi-rs (Fase 0–12)
 
-Port awal Wakapi dari Go ke Rust dengan stack Axum + sqlx (SQLite) + Tokio.
+Port Wakapi dari Go ke Rust dengan stack Axum + sqlx (SQLite / Postgres / MySQL) + Tokio.
 
 ## Menjalankan
 
@@ -172,7 +172,32 @@ podman run -d --name wakamy -e MYSQL_ROOT_PASSWORD=wakapi -e MYSQL_DATABASE=waka
 
 - `security.trusted_header_auth` + `trusted_header_auth_key` (default `Remote-User`) + `trusted_header_auth_allow_signup` + `trust_reverse_proxy_ips` (CIDR/IP, wajib agar aktif). Header hanya dipercaya bila IP peer masuk daftar; user baru dibuat otomatis bila signup diizinkan. Berlaku untuk cookie/API-key/web auth; `/api/auth/me` juga mendukungnya.
 - Relay WakaTime (`src/services/relay.rs`): heartbeat POST diteruskan ke `wakatime_api_url` user (default `https://api.wakatime.com/api/v1`) dengan filter cache 10 menit, batas 5 percobaan backoff 1/10/100/1000 detik, `X-Origin-Instance` mencegah ping-pong, URL wajib HTTPS dan bukan host privat/loopback/raw IP.
-- Import WakaTime (`src/services/imports.rs`): data-dump resmi (poll 10 detik, unduh, user agents + machine names) atau importer legacy per hari (5 worker, throttle 550 ms); aksi `import_wakatime` di `/settings` dengan backoff `import_backoff_min` dan `import_max_rate`, batch `import_batch_size`, whitelist `import_hosts_whitelist`, lalu regenerasi summary/duration.
+- Import WakaTime (`src/services/imports.rs`): data-dump resmi (poll 10 detik, unduh, user agents + machine names) atau importer legacy per hari (5 worker, throttle 550 ms); aksi `import_wakatime` di `/settings` dengan backoff `import_backoff_min` dan `import_max_rate`, batch `import_batch_size`, whitelist `import_hosts_whitelist`, notifikasi email (bila `mail.enabled=true`), lalu regenerasi summary/duration.
+
+## Fase 9: settings lengkap, JSON settings API, frontend live
+
+- Seluruh action `POST /settings` Go kini tersedia (`change_userid`, `update_sharing`, `update_leaderboard`, `update_unknown_projects`, `update_heartbeats_timeout`, `update_readme_stats_base_url`, `toggle_wakatime`, `connect_wakatime`, `disconnect_wakatime`, `check_wakatime`, `regenerate_summaries`, `clear_data`, `delete_account`, `generate_invite`, `webauthn_delete`), plus `GET /settings/oauth/wakatime/callback`.
+- Perubahan timezone (`update_user`) kini menjalankan `regenerate_user` secara asynchronous dengan per-user lock.
+- JSON API baru untuk SPA: `GET /api/settings` dan `POST /api/settings/action` (`src/routes/api/settings_api.rs`).
+- `SettingsView.vue` terhubung live (menghapus stub demo, memperbaiki bug `password_old.value` di template, toggle show/hide API key, URL badge riil). `ApiDocsView.vue` & `ResetPasswordView.vue` diperbarui.
+
+## Fase 10: mail SMTP, reset password, laporan mingguan
+
+- `src/services/mail.rs`: pengiriman SMTP async menggunakan `tokio::net::TcpStream` + `tokio-rustls` + `webpki-roots` (plain, STARTTLS, implicit TLS port 465, `AUTH PLAIN`, dot-stuffing, RFC 5322). No-op saat `mail.enabled=false`.
+- `POST /api/auth/reset-password` (rate-limited, anti-enumeration) & `POST /api/auth/set-password`, serta `GET /unsubscribe?token=...`.
+- `src/services/report.rs`: laporan mingguan via cron `app.report_time_weekly`.
+
+## Fase 11: OIDC & WebAuthn (passkeys)
+
+- OIDC (`src/routes/api/oidc.rs`): `GET /api/auth/oidc/providers`, `GET /oidc/{provider}/login`, `GET /oidc/{provider}/callback` (discovery cache, validasi state/nonce/exp/aud, auto-signup sesuai `security.oidc_allow_signup`).
+- WebAuthn ES256 (`src/routes/api/webauthn.rs`, tabel `webauthn_credentials` migrasi `0006`): `GET/DELETE /api/webauthn/credentials`, `POST /api/webauthn/register/{begin,finish}`, `POST /api/webauthn/login/{begin,finish}` dengan verifikasi `ring::signature::ECDSA_P256_SHA256_ASN1` dan counter check.
+
+## Fase 12: production hardening
+
+- Rate-limiter `client_ip()` di `auth_api.rs` hanya mempercayai `X-Real-IP`/`X-Forwarded-For` bila peer TCP masuk `security.trust_reverse_proxy_ips`.
+- Hash dedupe `heartbeats` (`SHA-256` 64 hex) dan `durations.group_hash` (`SHA-256` 16 hex) kini deterministik lintas versi Rust & arsitektur.
+- Cache TTL in-memory (`src/utils/cache.rs`): badge SVG 1 jam, activity chart SVG 6 jam.
+- Server mendukung bind IPv6 (`server.listen_ipv6`), Unix socket (`server.listen_socket` + `listen_socket_mode`), dan TLS (`server.tls_cert_path` + `server.tls_key_path`).
 
 ## Catatan ponytail
 

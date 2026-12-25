@@ -35,6 +35,32 @@ pub fn router() -> Router<AppState> {
         .route("/logout/", post(post_logout))
         .route("/setup", get(setup_index).post(post_setup))
         .route("/setup/", get(setup_index).post(post_setup))
+        .route("/unsubscribe", get(unsubscribe))
+}
+
+async fn unsubscribe(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let token = params.get("token").map(|s| s.trim()).unwrap_or("");
+    if token.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(CONTENT_TYPE, "text/html; charset=utf-8")],
+            "missing unsubscribe token\n",
+        )
+            .into_response();
+    }
+    if let Ok(Some(mut user)) = state.users.get_user_by_unsubscribe_token(token).await {
+        user.reports_weekly = Some(false);
+        let _ = state.users.update(&user).await;
+    }
+    (
+        StatusCode::OK,
+        [(CONTENT_TYPE, "text/html; charset=utf-8")],
+        "You have been unsubscribed from weekly email reports.\n",
+    )
+        .into_response()
 }
 
 /// Go `middleware.GetClientIP` subset used for rate-limit keys: reverse-proxy

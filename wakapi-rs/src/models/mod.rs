@@ -1,10 +1,9 @@
 pub mod compat_wakatime;
 
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -527,18 +526,38 @@ fn parse_custom_time(v: &serde_json::Value) -> Option<i64> {
     }
 }
 
+fn hash_field(hasher: &mut Sha256, val: &str) {
+    hasher.update((val.len() as u64).to_be_bytes());
+    hasher.update(val.as_bytes());
+}
+
+fn hash_opt_str(hasher: &mut Sha256, val: &Option<String>) {
+    match val {
+        Some(s) => {
+            hasher.update([1u8]);
+            hash_field(hasher, s);
+        }
+        None => hasher.update([0u8]),
+    }
+}
+
+/// Stable cross-build SHA-256 hash (64 hex chars, fits `CHAR(64)` across SQLite/PG/MySQL).
 fn compute_hash(hb: &Heartbeat) -> String {
-    let mut hasher = DefaultHasher::new();
-    hb.user_id.hash(&mut hasher);
-    hb.entity.hash(&mut hasher);
-    hb.r#type.hash(&mut hasher);
-    hb.category.hash(&mut hasher);
-    hb.project.hash(&mut hasher);
-    hb.branch.hash(&mut hasher);
-    hb.language.hash(&mut hasher);
-    hb.is_write.hash(&mut hasher);
-    hb.time.hash(&mut hasher);
-    format!("{:x}", hasher.finish())
+    let mut hasher = Sha256::new();
+    hash_field(&mut hasher, &hb.user_id);
+    hash_field(&mut hasher, &hb.entity);
+    hash_opt_str(&mut hasher, &hb.r#type);
+    hash_opt_str(&mut hasher, &hb.category);
+    hash_opt_str(&mut hasher, &hb.project);
+    hash_opt_str(&mut hasher, &hb.branch);
+    hash_opt_str(&mut hasher, &hb.language);
+    hasher.update([match hb.is_write {
+        None => 0u8,
+        Some(false) => 1u8,
+        Some(true) => 2u8,
+    }]);
+    hasher.update(hb.time.to_be_bytes());
+    hex::encode(hasher.finalize())
 }
 
 /// Mirrors Go `models.Duration` (sqlite: time in epoch ms, durations in ns).
@@ -614,30 +633,32 @@ impl Duration {
         }
     }
 
-    /// ponytail: std DefaultHasher instead of Go's xxhash+hashstructure; hashes are
-    /// only compared within this process/table. Upgrade to xxhash if cross-language
-    /// group_hash equality matters for merge() against Go-written rows.
+    /// Stable cross-build SHA-256 prefix (16 hex chars, fits MySQL `VARCHAR(17)`).
     pub fn hashed(mut self) -> Self {
         self.rehash();
         self
     }
 
     pub fn rehash(&mut self) {
-        let mut hasher = DefaultHasher::new();
-        self.user_id.hash(&mut hasher);
-        self.project.hash(&mut hasher);
-        self.language.hash(&mut hasher);
-        self.editor.hash(&mut hasher);
-        self.operating_system.hash(&mut hasher);
-        self.machine.hash(&mut hasher);
-        self.category.hash(&mut hasher);
-        self.ai_model.hash(&mut hasher);
-        self.branch.hash(&mut hasher);
-        self.extension.hash(&mut hasher);
+        let mut hasher = Sha256::new();
+        hash_field(&mut hasher, &self.user_id);
+        hash_field(&mut hasher, &self.project);
+        hash_field(&mut hasher, &self.language);
+        hash_field(&mut hasher, &self.editor);
+        hash_field(&mut hasher, &self.operating_system);
+        hash_field(&mut hasher, &self.machine);
+        hash_field(&mut hasher, &self.category);
+        hash_field(&mut hasher, &self.ai_model);
+        hash_field(&mut hasher, &self.branch);
+        hash_field(&mut hasher, &self.extension);
         if !self.exclude_entity {
-            self.entity.hash(&mut hasher);
+            hasher.update([1u8]);
+            hash_field(&mut hasher, &self.entity);
+        } else {
+            hasher.update([0u8]);
         }
-        self.group_hash = format!("{:x}", hasher.finish());
+        let digest = hasher.finalize();
+        self.group_hash = hex::encode(&digest[..8]);
     }
 
     pub fn augmented(&mut self, mappings: &HashMap<String, String>) {

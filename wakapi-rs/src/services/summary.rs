@@ -74,6 +74,10 @@ impl SummaryService {
         self.repo.insert(summary).await
     }
 
+    pub async fn delete_by_user(&self, user_id: &str) -> Result<(), AppError> {
+        self.repo.delete_by_user(user_id).await
+    }
+
     /// Mirrors Go SummaryService.Summarize (live aggregation from durations).
     pub async fn summarize(
         &self,

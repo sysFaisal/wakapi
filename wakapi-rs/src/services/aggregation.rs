@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use chrono::Duration as ChronoDuration;
 
@@ -10,15 +11,14 @@ use crate::services::summary::SummaryService;
 use crate::services::user::UserService;
 use crate::utils::UserTz;
 
-/// Minimal Phase 2 aggregation service (Go AggregationService port).
-/// ponytail: no cron scheduler, no cross-user locks/queues; startup runs it once
-/// sequentially. Add cron + locks when daily scheduling/parallelism matters.
+/// Aggregation service (Go `AggregationService` port) with per-user locks.
 #[derive(Clone)]
 pub struct AggregationService {
     users: UserService,
     summaries: SummaryService,
     durations: DurationService,
     heartbeats: HeartbeatRepository,
+    locks: Arc<Mutex<HashSet<String>>>,
 }
 
 impl AggregationService {
@@ -33,7 +33,29 @@ impl AggregationService {
             summaries,
             durations,
             heartbeats,
+            locks: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub fn try_lock(&self, user_id: &str) -> bool {
+        let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.insert(user_id.to_string())
+    }
+
+    pub fn unlock(&self, user_id: &str) {
+        let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.remove(user_id);
+    }
+
+    pub fn is_locked(&self, user_id: &str) -> bool {
+        let locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.contains(user_id)
+    }
+
+    /// Clears summaries for a user and runs a full duration + summary rebuild.
+    pub async fn regenerate_user(&self, user: &User) -> Result<(), AppError> {
+        self.summaries.delete_by_user(&user.id).await?;
+        self.aggregate_user_full(user).await
     }
 
     /// Mirrors Go generateUserJobs.

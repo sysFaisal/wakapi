@@ -45,4 +45,16 @@ impl HeartbeatService {
     ) -> Result<Vec<(String, i64)>, AppError> {
         self.repo.count_by_users(user_ids).await
     }
+
+    pub async fn delete_by_user(&self, user_id: &str) -> Result<(), AppError> {
+        self.repo.delete_by_user(user_id).await
+    }
+
+    pub async fn get_first_by_user(&self, user_id: &str) -> Result<Option<i64>, AppError> {
+        self.repo.get_first_by_user(user_id).await
+    }
+
+    pub async fn distinct_projects(&self, user_id: &str) -> Result<Vec<String>, AppError> {
+        self.repo.distinct_projects(user_id).await
+    }
 }

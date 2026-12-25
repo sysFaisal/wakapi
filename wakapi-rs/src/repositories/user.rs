@@ -280,4 +280,169 @@ impl UserRepository {
             .await?;
         Ok(())
     }
+
+    pub async fn find_by_reset_token(&self, token: &str) -> Result<Option<User>, AppError> {
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let user = crate::db::query_as::<User, _>(
+            "SELECT * FROM users WHERE reset_token = ? LIMIT 1",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(user)
+    }
+
+    pub async fn find_by_unsubscribe_token(&self, token: &str) -> Result<Option<User>, AppError> {
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let user = crate::db::query_as::<User, _>(
+            "SELECT * FROM users WHERE unsubscribe_token = ? LIMIT 1",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(user)
+    }
+
+    pub async fn find_by_sub(
+        &self,
+        auth_type: &str,
+        sub: &str,
+    ) -> Result<Option<User>, AppError> {
+        if auth_type.is_empty() || sub.is_empty() {
+            return Ok(None);
+        }
+        let user = crate::db::query_as::<User, _>(
+            "SELECT * FROM users WHERE auth_type = ? AND sub = ? LIMIT 1",
+        )
+        .bind(auth_type)
+        .bind(sub)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(user)
+    }
+
+    pub async fn get_all_by_reports(&self, enabled: bool) -> Result<Vec<User>, AppError> {
+        let rows = crate::db::query_as::<User, _>(
+            "SELECT * FROM users WHERE reports_weekly = ? ORDER BY id ASC",
+        )
+        .bind(enabled)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Transactional rename of a user ID across SQLite, Postgres, and MySQL.
+    /// Clears unique columns on the old row before inserting the replacement
+    /// row, repoints child tables, and removes the old row.
+    pub async fn change_user_id(&self, old_id: &str, new_id: &str) -> Result<User, AppError> {
+        let user = self
+            .find_by_id(old_id)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let mut tx = self.pool.begin().await?;
+        let o = |v: &Option<String>| v.clone().unwrap_or_default();
+        let b = |v: Option<bool>| v.unwrap_or(false);
+        let email = user.email.clone().filter(|e| !e.is_empty());
+        let sub = user.sub.clone().filter(|e| !e.is_empty());
+
+        crate::db::query(
+            "UPDATE users SET api_key = NULL, email = NULL, sub = NULL WHERE id = ?",
+        )
+        .bind(old_id)
+        .execute(&mut *tx)
+        .await?;
+
+        crate::db::query(
+            "INSERT INTO users (id, api_key, email, password, location, start_of_week, \
+             created_at, last_logged_in_at, share_data_max_days, share_editors, \
+             share_languages, share_projects, share_oss, share_machines, share_labels, \
+             share_activity_chart, is_admin, has_data, wakatime_api_key, wakatime_api_url, \
+             wakatime_access_token, wakatime_refresh_token, reset_token, unsubscribe_token, \
+             reports_weekly, public_leaderboard, subscribed_until, subscription_renewal, \
+             stripe_customer_id, invited_by, exclude_unknown_projects, heartbeats_timeout_sec, \
+             readme_stats_base_url, auth_type, sub, webauthn_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(new_id)
+        .bind(&user.api_key)
+        .bind(email)
+        .bind(o(&user.password))
+        .bind(o(&user.location))
+        .bind(user.start_of_week.unwrap_or(1))
+        .bind(user.created_at)
+        .bind(user.last_logged_in_at)
+        .bind(user.share_data_max_days.unwrap_or(0))
+        .bind(b(user.share_editors))
+        .bind(b(user.share_languages))
+        .bind(b(user.share_projects))
+        .bind(b(user.share_oss))
+        .bind(b(user.share_machines))
+        .bind(b(user.share_labels))
+        .bind(b(user.share_activity_chart))
+        .bind(b(user.is_admin))
+        .bind(user.has_data)
+        .bind(o(&user.wakatime_api_key))
+        .bind(o(&user.wakatime_api_url))
+        .bind(o(&user.wakatime_access_token))
+        .bind(o(&user.wakatime_refresh_token))
+        .bind(o(&user.reset_token))
+        .bind(o(&user.unsubscribe_token))
+        .bind(b(user.reports_weekly))
+        .bind(b(user.public_leaderboard))
+        .bind(user.subscribed_until)
+        .bind(user.subscription_renewal)
+        .bind(o(&user.stripe_customer_id))
+        .bind(o(&user.invited_by))
+        .bind(b(user.exclude_unknown_projects))
+        .bind(user.heartbeats_timeout_sec.unwrap_or(600))
+        .bind(o(&user.readme_stats_base_url))
+        .bind(o(&user.auth_type))
+        .bind(sub)
+        .bind(o(&user.webauthn_id))
+        .execute(&mut *tx)
+        .await?;
+
+        for table in [
+            "api_keys",
+            "heartbeats",
+            "aliases",
+            "language_mappings",
+            "project_labels",
+            "durations",
+            "summaries",
+            "leaderboard_items",
+        ] {
+            let sql = crate::db::qf(crate::db::q(format!(
+                "UPDATE {table} SET user_id = ? WHERE user_id = ?"
+            )).into_owned());
+            sqlx::query(sql)
+                .bind(new_id)
+                .bind(old_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        // Update webauthn_credentials if the table exists (Fase 11).
+        let _ = crate::db::query(
+            "UPDATE webauthn_credentials SET user_id = ? WHERE user_id = ?",
+        )
+        .bind(new_id)
+        .bind(old_id)
+        .execute(&mut *tx)
+        .await;
+
+        crate::db::query("DELETE FROM users WHERE id = ?")
+            .bind(old_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let mut renamed = user;
+        renamed.id = new_id.to_string();
+        Ok(renamed)
+    }
 }

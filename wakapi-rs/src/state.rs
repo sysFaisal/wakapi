@@ -13,6 +13,7 @@ use crate::repositories::metrics::MetricsRepository;
 use crate::repositories::project_label::ProjectLabelRepository;
 use crate::repositories::summary::SummaryRepository;
 use crate::repositories::user::UserRepository;
+use crate::repositories::webauthn::WebAuthnRepository;
 use crate::services::aggregation::AggregationService;
 use crate::services::alias::AliasService;
 use crate::services::api_key::ApiKeyService;
@@ -22,6 +23,7 @@ use crate::services::heartbeat::HeartbeatService;
 use crate::services::key_value::KeyValueService;
 use crate::services::language_mapping::LanguageMappingService;
 use crate::services::leaderboard::LeaderboardService;
+use crate::services::mail::MailService;
 use crate::services::metrics::MetricsService;
 use crate::services::project_label::ProjectLabelService;
 use crate::services::relay::RelayService;
@@ -45,8 +47,10 @@ pub struct AppState {
     pub aggregation: AggregationService,
     pub diagnostics: DiagnosticsService,
     pub leaderboards: LeaderboardService,
+    pub mail: MailService,
     pub metrics: MetricsService,
     pub relay: RelayService,
+    pub webauthn: WebAuthnRepository,
     pub rate_limiter: RateLimiter,
 }
 
@@ -69,6 +73,7 @@ impl AppState {
         let diagnostics_repo = DiagnosticsRepository::new(pool.clone());
         let leaderboard_repo = LeaderboardRepository::new(pool.clone());
         let metrics_repo = MetricsRepository::new(pool.clone());
+        let webauthn_repo = WebAuthnRepository::new(pool.clone());
         let custom_languages = config.app.custom_languages.clone();
 
         let user_service = UserService::new(user_repo);
@@ -112,8 +117,10 @@ impl AppState {
                 summaries.clone(),
                 config.app.leaderboard_scope.clone(),
             ),
+            mail: MailService::new(&config),
             metrics: MetricsService::new(metrics_repo),
             relay: RelayService::new(),
+            webauthn: webauthn_repo,
             rate_limiter: RateLimiter::new(),
         }
     }

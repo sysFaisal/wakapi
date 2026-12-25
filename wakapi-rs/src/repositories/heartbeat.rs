@@ -271,6 +271,15 @@ impl HeartbeatRepository {
         Ok(n)
     }
 
+    /// Mirrors Go HeartbeatRepository.DeleteByUser: drops all heartbeats for a user.
+    pub async fn delete_by_user(&self, user_id: &str) -> Result<(), AppError> {
+        crate::db::query("DELETE FROM heartbeats WHERE user_id = ?")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Mirrors Go HeartbeatRepository.DeleteByUserBefore: drops heartbeats at
     /// or before the cutoff.
     pub async fn delete_by_user_before(&self, user_id: &str, t_ms: i64) -> Result<(), AppError> {
@@ -280,6 +289,16 @@ impl HeartbeatRepository {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Earliest heartbeat timestamp (ms) for a single user.
+    pub async fn get_first_by_user(&self, user_id: &str) -> Result<Option<i64>, AppError> {
+        let t: Option<i64> =
+            crate::db::query_scalar("SELECT MIN(time) FROM heartbeats WHERE user_id = ?")
+                .bind(user_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(t)
     }
 
     /// Mirrors Go HeartbeatRepository.CountByUser.

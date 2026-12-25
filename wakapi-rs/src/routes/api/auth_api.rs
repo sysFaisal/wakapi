@@ -31,6 +31,8 @@ pub fn router() -> Router<AppState> {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/auth/captcha", get(captcha))
+        .route("/auth/reset-password", post(reset_password))
+        .route("/auth/set-password", post(set_password))
 }
 
 fn json_err(status: StatusCode, message: &str) -> Response {
@@ -53,14 +55,21 @@ fn user_json(u: &User) -> Value {
     })
 }
 
-fn client_ip(headers: &HeaderMap) -> String {
-    for name in ["x-real-ip", "x-forwarded-for"] {
-        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
-            let first = v.split(',').next().unwrap_or("").trim();
-            if !first.is_empty() {
-                return first.to_string();
+/// Resolves the client IP for rate-limiting, trusting proxy headers only when
+/// the direct TCP peer matches `security.trust_reverse_proxy_ips`.
+fn client_ip(state: &AppState, headers: &HeaderMap, peer: Option<std::net::IpAddr>) -> String {
+    if let Some(peer_ip) = peer {
+        if state.config.is_trusted_proxy(peer_ip) {
+            for name in ["x-real-ip", "x-forwarded-for"] {
+                if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
+                    let first = v.split(',').next().unwrap_or("").trim();
+                    if !first.is_empty() {
+                        return first.to_string();
+                    }
+                }
             }
         }
+        return peer_ip.to_string();
     }
     "local".to_string()
 }
@@ -82,11 +91,12 @@ fn auth_cookie_header(state: &AppState, user: &User) -> Option<String> {
 
 async fn login(
     State(state): State<AppState>,
+    crate::middlewares::authenticate::PeerIp(peer): crate::middlewares::authenticate::PeerIp,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     let (limit, window) = state.config.login_rate();
-    let key = format!("login:{}", client_ip(&headers));
+    let key = format!("login:{}", client_ip(&state, &headers, peer));
     if !state.rate_limiter.allow(&key, limit, window) {
         return json_err(StatusCode::TOO_MANY_REQUESTS, "too many requests");
     }
@@ -135,11 +145,12 @@ async fn login(
 
 async fn signup(
     State(state): State<AppState>,
+    crate::middlewares::authenticate::PeerIp(peer): crate::middlewares::authenticate::PeerIp,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     let (limit, window) = state.config.signup_rate();
-    let key = format!("signup:{}", client_ip(&headers));
+    let key = format!("signup:{}", client_ip(&state, &headers, peer));
     if !state.rate_limiter.allow(&key, limit, window) {
         return json_err(StatusCode::TOO_MANY_REQUESTS, "too many requests");
     }
@@ -334,4 +345,110 @@ async fn captcha(State(state): State<AppState>) -> Response {
         HeaderValue::from_static("no-store"),
     );
     resp
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/reset-password
+// ---------------------------------------------------------------------------
+
+async fn reset_password(
+    State(state): State<AppState>,
+    crate::middlewares::authenticate::PeerIp(peer): crate::middlewares::authenticate::PeerIp,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let (limit, window) = state.config.password_reset_rate();
+    let key = format!("reset:{}", client_ip(&state, &headers, peer));
+    if !state.rate_limiter.allow(&key, limit, window) {
+        return json_err(StatusCode::TOO_MANY_REQUESTS, "too many requests");
+    }
+    if state.config.security.disable_local_auth {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "local authentication is disabled on this server",
+        );
+    }
+    if !state.mail.is_enabled() {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "mail delivery is disabled on this server",
+        );
+    }
+    let email = body
+        .get("email")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !crate::utils::valid_email(email) || email.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "invalid e-mail address");
+    }
+
+    if let Ok(Some(mut user)) = state.users.get_user_by_email(email).await {
+        if user.auth_type.as_deref().unwrap_or("local") == "local" {
+            let token = uuid_v4();
+            user.reset_token = Some(token.clone());
+            if state.users.update(&user).await.is_ok() {
+                if let Err(e) = state.mail.send_password_reset(&user, &token).await {
+                    tracing::error!("failed to send password reset mail to {}: {}", user.id, e);
+                }
+            }
+        }
+    }
+
+    // Always return 200 to prevent account enumeration.
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "message": "If an account with that e-mail exists, a reset link has been sent."
+        })),
+    )
+        .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/set-password
+// ---------------------------------------------------------------------------
+
+async fn set_password(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let token = body
+        .get("token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let plain = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+    let repeat = body
+        .get("password_repeat")
+        .and_then(|v| v.as_str())
+        .unwrap_or(plain);
+
+    if token.is_empty() || !crate::utils::valid_password(plain) || plain != repeat {
+        return json_err(StatusCode::BAD_REQUEST, "invalid parameters");
+    }
+    let Some(mut user) = state
+        .users
+        .get_user_by_reset_token(token)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return json_err(StatusCode::UNAUTHORIZED, "invalid or expired reset token");
+    };
+    let hash = match password::hash_password(plain, &state.config.security.password_salt) {
+        Ok(h) => h,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to update password"),
+    };
+    user.password = Some(hash);
+    user.reset_token = None;
+    if state.users.update(&user).await.is_err() {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to update password");
+    }
+    (
+        StatusCode::OK,
+        Json(json!({"ok": true, "message": "password was updated successfully"})),
+    )
+        .into_response()
 }

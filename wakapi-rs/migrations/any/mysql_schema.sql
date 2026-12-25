@@ -1,5 +1,5 @@
 -- Full wakapi-rs schema for MySQL (idempotent; run at every startup).
--- Mirrors migrations/0001..0005 (sqlite) with dialect-appropriate types.
+-- Mirrors migrations/0001..0006 (sqlite) with dialect-appropriate types.
 
 CREATE TABLE IF NOT EXISTS users (
     id VARCHAR(191) PRIMARY KEY,
@@ -187,5 +187,18 @@ CREATE TABLE IF NOT EXISTS leaderboard_items (
     created_at BIGINT NOT NULL DEFAULT 0,
     INDEX idx_leaderboard_user (user_id(191)),
     INDEX idx_leaderboard_combined (`interval`(32), `by`),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id VARCHAR(191) NOT NULL,
+    name VARCHAR(191) NOT NULL,
+    credential_id VARCHAR(255) NOT NULL UNIQUE,
+    public_key TEXT NOT NULL,
+    sign_count BIGINT NOT NULL DEFAULT 0,
+    aaguid VARCHAR(64) DEFAULT '',
+    created_at BIGINT NOT NULL DEFAULT 0,
+    INDEX idx_webauthn_user (user_id(191)),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE
 );

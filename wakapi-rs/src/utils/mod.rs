@@ -1,4 +1,5 @@
 pub mod badge;
+pub mod cache;
 pub mod captcha;
 pub mod cookie;
 pub mod cron;

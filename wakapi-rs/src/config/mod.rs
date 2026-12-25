@@ -25,6 +25,11 @@ pub struct Config {
 pub struct ServerConfig {
     pub port: u16,
     pub listen_ipv4: Option<String>,
+    pub listen_ipv6: Option<String>,
+    pub listen_socket: Option<String>,
+    pub listen_socket_mode: u32,
+    pub tls_cert_path: Option<String>,
+    pub tls_key_path: Option<String>,
     /// Serves the Vue frontend build from the filesystem so the frontend can
     /// be swapped without recompiling the binary. Absolute path or relative
     /// to the working directory (default `frontend/dist`).
@@ -80,6 +85,14 @@ pub struct AppConfig {
     pub import_max_rate: i64,
     /// Go `app.import_hosts_whitelist` (empty = allow every host).
     pub import_hosts_whitelist: Vec<String>,
+    /// Go `app.report_time_weekly` (default "0 0 18 * * 5").
+    pub report_time_weekly: String,
+    /// Go `app.wakatime_client_id` (empty disables WakaTime OAuth).
+    pub wakatime_client_id: String,
+    /// Go `app.wakatime_client_secret`.
+    pub wakatime_client_secret: String,
+    /// Go `app.support_contact` (optional).
+    pub support_contact: String,
 }
 
 impl AppConfig {
@@ -149,9 +162,16 @@ pub struct SecurityConfig {
     pub signup_max_rate: String,
     /// Go `security.login_max_rate` pattern (default "10/1m").
     pub login_max_rate: String,
-    /// Go `security.password_reset_max_rate` (default "5/1h"), unused while
-    /// reset-password mail is deferred to Fase 6.
+    /// Go `security.password_reset_max_rate` (default "5/1h").
     pub password_reset_max_rate: String,
+    /// Go `security.disable_webauthn` (default true).
+    pub disable_webauthn: bool,
+    /// Go `security.oidc_allow_signup` (default true).
+    pub oidc_allow_signup: bool,
+    /// Go `security.oidc_insecure` (default false).
+    pub oidc_insecure: bool,
+    /// Go `security.oidc` providers.
+    pub oidc: Vec<OidcProviderConfig>,
     /// Decoded `cookie_key` bytes, filled by [`Config::load`]. Empty for
     /// `Config::default()` until [`Config::ensure_cookie_key`] runs.
     #[serde(skip)]
@@ -169,20 +189,59 @@ pub struct SecurityConfig {
     pub trust_reverse_proxy_ips_parsed: Vec<ipnet::IpNet>,
 }
 
-/// Go `mail` section subset used by e-mail validation.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct OidcProviderConfig {
+    pub name: String,
+    pub display_name: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub endpoint: String,
+    pub username_claim: String,
+}
+
+/// Go `mail` section configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct MailConfig {
     pub enabled: bool,
+    pub provider: String,
+    pub sender: String,
     /// Go `mail.skip_verify_mx_record` (default false).
     pub skip_verify_mx_record: bool,
+    pub smtp: SmtpConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub tls: bool,
+}
+
+impl Default for SmtpConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 587,
+            username: String::new(),
+            password: String::new(),
+            tls: true,
+        }
+    }
 }
 
 impl Default for MailConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            provider: "smtp".to_string(),
+            sender: "Wakapi <wakapi@example.org>".to_string(),
             skip_verify_mx_record: false,
+            smtp: SmtpConfig::default(),
         }
     }
 }
@@ -202,6 +261,10 @@ impl Default for SecurityConfig {
             signup_max_rate: "5/1h".to_string(),
             login_max_rate: "10/1m".to_string(),
             password_reset_max_rate: "5/1h".to_string(),
+            disable_webauthn: true,
+            oidc_allow_signup: true,
+            oidc_insecure: false,
+            oidc: Vec::new(),
             cookie_key_bytes: Vec::new(),
             trusted_header_auth: false,
             trusted_header_auth_key: "Remote-User".to_string(),
@@ -231,6 +294,11 @@ impl Default for ServerConfig {
         Self {
             port: 3000,
             listen_ipv4: Some("127.0.0.1".to_string()),
+            listen_ipv6: None,
+            listen_socket: None,
+            listen_socket_mode: 0o666,
+            tls_cert_path: None,
+            tls_key_path: None,
             frontend_dir: "frontend/dist".to_string(),
             base_path: "/".to_string(),
             public_url: "http://localhost:3000".to_string(),
@@ -299,6 +367,10 @@ impl Default for AppConfig {
             import_batch_size: 50,
             import_max_rate: 24,
             import_hosts_whitelist: Vec::new(),
+            report_time_weekly: "0 0 18 * * 5".to_string(),
+            wakatime_client_id: String::new(),
+            wakatime_client_secret: String::new(),
+            support_contact: String::new(),
         }
     }
 }
@@ -449,6 +521,48 @@ impl Config {
 
     pub fn login_rate(&self) -> (u32, std::time::Duration) {
         Self::parse_rate(&self.security.login_max_rate, (10, "1m"))
+    }
+
+    pub fn password_reset_rate(&self) -> (u32, std::time::Duration) {
+        Self::parse_rate(&self.security.password_reset_max_rate, (5, "1h"))
+    }
+
+    /// Returns true if `ip` matches any configured `trust_reverse_proxy_ips` CIDR/IP.
+    pub fn is_trusted_proxy(&self, ip: std::net::IpAddr) -> bool {
+        self.security
+            .trust_reverse_proxy_ips_parsed
+            .iter()
+            .any(|net| net.contains(&ip))
+    }
+
+    pub fn listen_ipv6(&self) -> Option<String> {
+        self.server
+            .listen_ipv6
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "-")
+            .map(|s| s.to_string())
+    }
+
+    pub fn listen_socket(&self) -> Option<String> {
+        self.server
+            .listen_socket
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "-")
+            .map(|s| s.to_string())
+    }
+
+    pub fn has_tls(&self) -> bool {
+        self.server
+            .tls_cert_path
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && self
+                .server
+                .tls_key_path
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
     }
 
     /// Mirrors Go `serverConfig.GetPublicUrl` (trailing slash trimmed).

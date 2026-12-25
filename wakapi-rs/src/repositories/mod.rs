@@ -10,3 +10,4 @@ pub mod metrics;
 pub mod project_label;
 pub mod summary;
 pub mod user;
+pub mod webauthn;

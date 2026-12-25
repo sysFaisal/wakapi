@@ -78,6 +78,33 @@ impl UserService {
         self.repo.delete_user(user_id).await
     }
 
+    pub async fn change_user_id(&self, old_id: &str, new_id: &str) -> Result<User, AppError> {
+        self.repo.change_user_id(old_id, new_id).await
+    }
+
+    pub async fn get_user_by_reset_token(&self, token: &str) -> Result<Option<User>, AppError> {
+        self.repo.find_by_reset_token(token).await
+    }
+
+    pub async fn get_user_by_unsubscribe_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<User>, AppError> {
+        self.repo.find_by_unsubscribe_token(token).await
+    }
+
+    pub async fn get_user_by_sub(
+        &self,
+        auth_type: &str,
+        sub: &str,
+    ) -> Result<Option<User>, AppError> {
+        self.repo.find_by_sub(auth_type, sub).await
+    }
+
+    pub async fn get_all_by_reports(&self, enabled: bool) -> Result<Vec<User>, AppError> {
+        self.repo.get_all_by_reports(enabled).await
+    }
+
     /// Mirrors Go UserService.Count.
     pub async fn count(&self) -> Result<i64, AppError> {
         self.repo.count().await

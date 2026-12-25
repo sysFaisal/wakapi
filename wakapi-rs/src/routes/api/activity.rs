@@ -268,6 +268,24 @@ pub async fn get_activity_chart(
         summaries.push(s);
     }
 
+    let cache_key = format!("activity:{}:{}:{}", requested.id, param_dark, param_noattr);
+    static ACTIVITY_CACHE: std::sync::OnceLock<crate::utils::cache::TtlCache<String, String>> =
+        std::sync::OnceLock::new();
+    let cache = ACTIVITY_CACHE.get_or_init(|| {
+        crate::utils::cache::TtlCache::new(std::time::Duration::from_secs(6 * 3600))
+    });
+    if let Some(svg) = cache.get(&cache_key) {
+        return (
+            StatusCode::OK,
+            [
+                (CONTENT_TYPE, "image/svg+xml"),
+                (CACHE_CONTROL, "max-age=21600"),
+            ],
+            Body::from(svg),
+        )
+            .into_response();
+    }
+
     let public_url = state.config.public_url();
     let hostname = state.config.public_hostname("Wakapi");
     let svg = render_chart(
@@ -278,6 +296,7 @@ pub async fn get_activity_chart(
         &hostname,
         &state.config.app.date_format,
     );
+    cache.insert(cache_key, svg.clone());
     (
         StatusCode::OK,
         [
