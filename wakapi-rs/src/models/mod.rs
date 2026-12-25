@@ -378,7 +378,16 @@ impl HeartbeatInput {
 
         let project = clear(self.project);
         let branch = clear(self.branch);
-        let language = clear(self.language);
+        let mut language = clear(self.language);
+        let lang_missing = language
+            .as_deref()
+            .map(|s| s.trim().is_empty() || s.eq_ignore_ascii_case(UNKNOWN_SUMMARY_KEY))
+            .unwrap_or(true);
+        if lang_missing {
+            if let Some(inferred) = crate::utils::infer_language_from_entity(&entity) {
+                language = Some(inferred.to_string());
+            }
+        }
         let user_agent = match self.user_agent.as_deref() {
             Some(ua) if !ua.is_empty() => ua.to_string(),
             _ => user_agent_header.to_string(),
@@ -672,6 +681,19 @@ impl Duration {
                     self.language = target.clone();
                     max_prec = prec;
                 }
+            }
+        }
+        if max_prec < 0
+            && (self.language.trim().is_empty()
+                || self.language.eq_ignore_ascii_case(UNKNOWN_SUMMARY_KEY))
+        {
+            let inferred = crate::utils::infer_language_from_entity(&self.entity).or_else(|| {
+                (!self.extension.is_empty())
+                    .then(|| format!("file.{}", self.extension))
+                    .and_then(|s| crate::utils::infer_language_from_entity(&s))
+            });
+            if let Some(lang) = inferred {
+                self.language = lang.to_string();
             }
         }
     }

@@ -227,9 +227,8 @@ const AI_TOOLS: &[&str] = &[
 const KNOWN_OS: &[&str] = &["linux", "windows", "macos", "darwin", "win", "mac", "wsl"];
 
 /// Port of Go `utils.ParseUserAgent` for WakaTime-style / browser-prefixed
-/// user agents. ponytail: browser UA fallback parsing (mileusna/useragent) is
-/// not ported yet; unrecognized UAs yield an empty parsed result, matching Go
-/// for non-browser UAs like "curl/..." and "Python-urllib/...".
+/// user agents, with a fallback for direct AI-harness user agents (e.g.
+/// `opencode/1.2.0` or `antigravity-cli/0.5.0 (linux-x86_64)`).
 pub fn parse_user_agent(ua: &str) -> ParsedUserAgent {
     let trimmed = ua.trim();
     if trimmed.is_empty() {
@@ -274,6 +273,34 @@ pub fn parse_user_agent(ua: &str) -> ParsedUserAgent {
                 os,
                 editor,
                 ai_model,
+            };
+        }
+    }
+    // Direct AI coding harness UA (e.g. "opencode/1.0" or "antigravity-cli/1.0 (linux-x86_64)").
+    if let Some(first) = parts.first() {
+        let name = first.split('/').next().unwrap_or("");
+        let lower = name.to_lowercase();
+        if is_ai_harness(&lower) {
+            let editor = if lower == "claude-code" {
+                "Claude".to_string()
+            } else {
+                name.to_string()
+            };
+            let mut os = extract_os(&parts);
+            if os == "win" {
+                os = "windows".to_string();
+            } else if os == "darwin" {
+                os = "macos".to_string();
+            }
+            if trimmed.contains("-WSL2-") {
+                os = "WSL".to_string();
+            } else if !os.is_empty() {
+                os = capitalize_go(&os);
+            }
+            return ParsedUserAgent {
+                os,
+                editor,
+                ai_model: String::new(),
             };
         }
     }
@@ -576,6 +603,129 @@ pub fn parse_int_go(value: &str) -> Option<i64> {
     value.parse::<i64>().ok()
 }
 
+/// Infer a canonical language name from a file path/name when the client
+/// omits `language` (common with AI coding agents such as OpenCode).
+/// User `language_mappings` and `app.custom_languages` always override this.
+pub fn infer_language_from_entity(entity: &str) -> Option<&'static str> {
+    let trimmed = entity.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let file_name = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed);
+    let lower_name = file_name.to_lowercase();
+
+    // Exact special filenames
+    match lower_name.as_str() {
+        "dockerfile" | "containerfile" => return Some("Docker"),
+        "makefile" | "gnumakefile" => return Some("Makefile"),
+        "cmakelists.txt" => return Some("CMake"),
+        "justfile" => return Some("Just"),
+        "jenkinsfile" => return Some("Groovy"),
+        "vagrantfile" | "gemfile" | "rakefile" => return Some("Ruby"),
+        "go.mod" | "go.sum" | "go.work" => return Some("Go"),
+        "cargo.toml" | "cargo.lock" => return Some("TOML"),
+        ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitconfig" => return Some("Git"),
+        ".env" | ".env.local" | ".env.example" | ".env.production" => return Some("INI"),
+        ".bashrc" | ".bash_profile" | ".zshrc" | ".zprofile" | ".profile" => return Some("Shell"),
+        _ => {}
+    }
+
+    // Compound suffixes
+    for (suffix, lang) in [
+        (".blade.php", "Blade"),
+        (".d.ts", "TypeScript"),
+        (".d.mts", "TypeScript"),
+        (".d.cts", "TypeScript"),
+        (".test.tsx", "TSX"),
+        (".spec.tsx", "TSX"),
+        (".test.ts", "TypeScript"),
+        (".spec.ts", "TypeScript"),
+    ] {
+        if lower_name.ends_with(suffix) {
+            return Some(lang);
+        }
+    }
+
+    if lower_name.starts_with("dockerfile.") {
+        return Some("Docker");
+    }
+
+    let (_, ext) = file_name.rsplit_once('.')?;
+    match ext.to_lowercase().as_str() {
+        "rs" => Some("Rust"),
+        "go" => Some("Go"),
+        "ts" | "mts" | "cts" => Some("TypeScript"),
+        "tsx" => Some("TSX"),
+        "js" | "mjs" | "cjs" => Some("JavaScript"),
+        "jsx" => Some("JSX"),
+        "vue" => Some("Vue"),
+        "svelte" => Some("Svelte"),
+        "astro" => Some("Astro"),
+        "py" | "pyw" | "pyi" | "ipynb" => Some("Python"),
+        "rb" | "erb" => Some("Ruby"),
+        "php" => Some("PHP"),
+        "java" => Some("Java"),
+        "kt" | "kts" => Some("Kotlin"),
+        "scala" | "sc" => Some("Scala"),
+        "groovy" | "gradle" => Some("Groovy"),
+        "c" | "h" => Some("C"),
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Some("C++"),
+        "cs" => Some("C#"),
+        "fs" | "fsx" | "fsi" => Some("F#"),
+        "swift" => Some("Swift"),
+        "m" | "mm" => Some("Objective-C"),
+        "dart" => Some("Dart"),
+        "zig" => Some("Zig"),
+        "nim" => Some("Nim"),
+        "v" => Some("V"),
+        "gleam" => Some("Gleam"),
+        "ex" | "exs" => Some("Elixir"),
+        "erl" | "hrl" => Some("Erlang"),
+        "hs" | "lhs" => Some("Haskell"),
+        "ml" | "mli" => Some("OCaml"),
+        "clj" | "cljs" | "cljc" => Some("Clojure"),
+        "lua" => Some("Lua"),
+        "pl" | "pm" => Some("Perl"),
+        "r" => Some("R"),
+        "jl" => Some("Julia"),
+        "sol" => Some("Solidity"),
+        "move" => Some("Move"),
+        "html" | "htm" => Some("HTML"),
+        "css" => Some("CSS"),
+        "scss" => Some("SCSS"),
+        "sass" => Some("Sass"),
+        "less" => Some("Less"),
+        "svg" => Some("SVG"),
+        "xml" | "xsl" | "xslt" => Some("XML"),
+        "json" | "jsonc" | "json5" => Some("JSON"),
+        "yaml" | "yml" => Some("YAML"),
+        "toml" => Some("TOML"),
+        "ini" | "cfg" | "conf" => Some("INI"),
+        "md" | "markdown" => Some("Markdown"),
+        "mdx" => Some("MDX"),
+        "sql" => Some("SQL"),
+        "prisma" => Some("Prisma"),
+        "graphql" | "gql" => Some("GraphQL"),
+        "proto" => Some("Protocol Buffers"),
+        "tf" | "tfvars" => Some("Terraform"),
+        "hcl" => Some("HCL"),
+        "nix" => Some("Nix"),
+        "sh" | "bash" | "zsh" | "fish" | "ksh" => Some("Shell"),
+        "ps1" | "psm1" | "psd1" => Some("PowerShell"),
+        "bat" | "cmd" => Some("Batchfile"),
+        "vim" => Some("Vim Script"),
+        "tex" | "sty" | "cls" => Some("LaTeX"),
+        "csv" => Some("CSV"),
+        "tsv" => Some("TSV"),
+        "txt" | "log" => Some("Text"),
+        "wasm" | "wat" => Some("WebAssembly"),
+        _ => None,
+    }
+}
+
 /// Go `utils.ValidateTimezone`: `time.LoadLocation` accepts IANA names and the
 /// special "Local"; an empty string is *not* a valid location.
 pub fn valid_timezone(tz: &str) -> bool {
@@ -587,4 +737,31 @@ pub fn valid_timezone(tz: &str) -> bool {
     }
     use std::str::FromStr;
     chrono_tz::Tz::from_str(tz).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infers_language_from_entity() {
+        assert_eq!(infer_language_from_entity("/home/u/app/src/main.rs"), Some("Rust"));
+        assert_eq!(infer_language_from_entity("/tmp/foo.test.ts"), Some("TypeScript"));
+        assert_eq!(infer_language_from_entity("/repo/index.tsx"), Some("TSX"));
+        assert_eq!(infer_language_from_entity("/repo/Dockerfile"), Some("Docker"));
+        assert_eq!(infer_language_from_entity("/repo/Cargo.toml"), Some("TOML"));
+        assert_eq!(infer_language_from_entity("session-123"), None);
+    }
+
+    #[test]
+    fn parses_direct_ai_harness_user_agent() {
+        let p = parse_user_agent("opencode/1.2.3 (linux-x86_64)");
+        assert_eq!(p.editor, "opencode");
+        assert_eq!(p.os, "Linux");
+        let p2 = parse_user_agent("antigravity-cli/0.5.0");
+        assert_eq!(p2.editor, "antigravity-cli");
+        assert_eq!(p2.os, "");
+        let p3 = parse_user_agent("curl/8.5.0");
+        assert_eq!(p3.editor, "");
+    }
 }
