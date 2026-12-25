@@ -26,6 +26,7 @@ use crate::utils::{password, uuid_v4};
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/auth/config", get(auth_config))
         .route("/auth/login", post(login))
         .route("/auth/signup", post(signup))
         .route("/auth/logout", post(logout))
@@ -83,6 +84,23 @@ fn auth_cookie_header(state: &AppState, user: &User) -> Option<String> {
         &value,
         state.config.security.cookie_max_age,
     ))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/auth/config
+// ---------------------------------------------------------------------------
+
+async fn auth_config(State(state): State<AppState>) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "allow_signup": state.config.security.allow_signup,
+            "disable_local_auth": state.config.security.disable_local_auth,
+            "invite_codes": state.config.security.invite_codes,
+            "signup_captcha": state.config.security.signup_captcha,
+        })),
+    )
+        .into_response()
 }
 
 // ---------------------------------------------------------------------------

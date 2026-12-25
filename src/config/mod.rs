@@ -411,6 +411,13 @@ impl Config {
             cfg.security.trusted_header_auth = false;
         }
         cfg.ensure_cookie_key();
+        if let Ok(v) = std::env::var("WAKAPI_ALLOW_SIGNUP") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => cfg.security.allow_signup = true,
+                "0" | "false" | "no" | "off" => cfg.security.allow_signup = false,
+                _ => {}
+            }
+        }
         Ok(cfg)
     }
 

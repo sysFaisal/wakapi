@@ -13,6 +13,7 @@ const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const oidcProviders = ref([])
+const allowSignup = ref(false)
 
 function redirectAfterLogin() {
   const next = typeof route.query.next === 'string' ? route.query.next : '/'
@@ -21,8 +22,9 @@ function redirectAfterLogin() {
 
 onMounted(async () => {
   try {
-    const r = await api.oidcProviders()
-    if (r.ok && Array.isArray(r.body?.providers)) oidcProviders.value = r.body.providers
+    const [cfg, prov] = await Promise.all([api.authConfig(), api.oidcProviders()])
+    if (cfg.ok && cfg.body) allowSignup.value = !!cfg.body.allow_signup
+    if (prov.ok && Array.isArray(prov.body?.providers)) oidcProviders.value = prov.body.providers
   } catch { /* ignore */ }
 })
 
@@ -129,7 +131,7 @@ async function submit() {
             <router-link to="/reset-password" class="text-[13px] text-[#9A9A9A] hover:text-white">Forgot password?</router-link>
             <div class="flex gap-2">
               <button type="button" :disabled="busy" class="inline-flex h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-3 text-[13px] font-semibold text-white transition-colors duration-[120ms] hover:border-white disabled:opacity-50" @click="loginWithPasskey">Passkey</button>
-              <router-link to="/register" class="inline-flex h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-4 text-[13px] font-semibold text-white transition-colors duration-[120ms] hover:border-white" role="button">Sign up</router-link>
+              <router-link v-if="allowSignup" to="/register" class="inline-flex h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-4 text-[13px] font-semibold text-white transition-colors duration-[120ms] hover:border-white" role="button">Sign up</router-link>
               <button type="submit" :disabled="busy" class="h-[40px] shrink-0 cursor-pointer rounded-[10px] bg-white px-4 text-[13px] font-semibold text-black transition-colors duration-[120ms] hover:bg-[#E5E5E5] disabled:opacity-50">{{ busy ? 'Logging in…' : 'Log in' }}</button>
             </div>
           </div>

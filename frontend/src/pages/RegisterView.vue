@@ -1,17 +1,24 @@
 <script setup>
 /* Register — creates an account via POST /api/auth/signup using real
    captcha from GET /api/auth/captcha when enabled. No demo fallback. */
-import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api.js'
 import { auth } from '../store/auth.js'
 
+const route = useRoute()
 const router = useRouter()
+const inviteCode = computed(() => String(route.query.invite || '').trim())
 const username = ref(''), email = ref(''), password = ref(''), password_repeat = ref(''), captcha = ref('')
 const error = ref('')
 const busy = ref(false)
+const configLoaded = ref(false)
+const allowSignup = ref(false)
+const signupCaptcha = ref(false)
 const captchaId = ref('')
 const captchaImg = ref('')
+
+const canRegister = computed(() => allowSignup.value || !!inviteCode.value)
 
 async function loadCaptcha() {
   try {
@@ -23,7 +30,17 @@ async function loadCaptcha() {
   } catch { /* ignore when captcha disabled or unavailable */ }
 }
 
-onMounted(loadCaptcha)
+onMounted(async () => {
+  try {
+    const r = await api.authConfig()
+    if (r.ok && r.body) {
+      allowSignup.value = !!r.body.allow_signup
+      signupCaptcha.value = !!r.body.signup_captcha
+    }
+  } catch { /* keep disabled by default */ }
+  configLoaded.value = true
+  if (canRegister.value && signupCaptcha.value) await loadCaptcha()
+})
 
 function fail(msg) { error.value = msg; error.value && document.getElementById('register-error')?.scrollIntoView({ block: 'nearest' }) }
 
@@ -39,6 +56,7 @@ async function submit() {
   try {
     const payload = { username: u, password: p, password_repeat: pr }
     if (em) payload.email = em
+    if (inviteCode.value) payload.invite_code = inviteCode.value
     if (captchaId.value) {
       payload.captcha_id = captchaId.value
       payload.captcha = cap
@@ -74,7 +92,13 @@ async function submit() {
 
       <section class="mt-6 rounded-[18px] border border-[#262626] bg-[#121212] p-5 shadow-[0_1px_2px_rgba(0,0,0,.5)]" aria-labelledby="register-form-title">
         <h2 id="register-form-title" class="sr-only">Create your account</h2>
-        <form id="register-form" novalidate @submit.prevent="submit">
+        <div v-if="configLoaded && !canRegister" class="space-y-4">
+          <p class="m-0 rounded-[10px] border border-[#5A2B28] bg-[#1E1212] px-3 py-3 text-[13px] font-semibold text-[#F08080]" role="alert">Registration is disabled on this server.</p>
+          <div class="flex justify-end">
+            <router-link to="/login" class="inline-flex h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] bg-white px-4 text-[13px] font-semibold text-black transition-colors duration-[120ms] hover:bg-[#E5E5E5]" role="button">Back to Log in</router-link>
+          </div>
+        </div>
+        <form v-else-if="configLoaded" id="register-form" novalidate @submit.prevent="submit">
           <label class="sr-only" for="username">Username</label>
           <input class="h-[40px] w-full rounded-[10px] border border-[#2E2E2E] bg-[#121212] px-3 text-[13.5px] text-white placeholder:text-[#7A7A7A] focus:border-white focus:outline-none" type="text" id="username" name="username" placeholder="Choose a username" autocomplete="username" minlength="1" required autofocus v-model="username">
           <label class="sr-only" for="email">E-mail address (optional)</label>

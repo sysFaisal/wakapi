@@ -12,6 +12,7 @@ async function req(path, options = {}) {
 }
 
 export const api = {
+  authConfig: () => req('/api/auth/config'),
   login: (username, password) =>
     req('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   signup: (payload) =>
